@@ -62,11 +62,13 @@ class LocalCourseIndex:
         self.departments: list[str] = meta["departments"]
         with open(index_dir / "bm25_tokens.pkl", "rb") as f:
             self.bm25 = BM25Okapi(pickle.load(f))
-        self.embeddings: np.ndarray = np.load(index_dir / "embeddings.npy")
         self.kiwi = Kiwi()
-        with redirect_stdout(sys.stderr):
-            from sentence_transformers import SentenceTransformer
-            self.embed_model = SentenceTransformer(EMBED_MODEL_NAME)
+        self.embed_model = None
+        if os.getenv("HUFS_SEARCH_MODE", "hybrid") == "hybrid":
+            self.embeddings = np.load(index_dir / "embeddings.npy")
+            with redirect_stdout(sys.stderr):
+                from sentence_transformers import SentenceTransformer
+                self.embed_model = SentenceTransformer(EMBED_MODEL_NAME)
         print(f"[HUFS-MCP] Loaded {len(self.courses)} courses.", file=sys.stderr)
 
     def _tokenize(self, text: str) -> list[str]:
@@ -86,13 +88,15 @@ class LocalCourseIndex:
         include_ge: bool = False,
         top_k: int = 8,
     ) -> list[dict[str, Any]]:
-        with redirect_stdout(sys.stderr):
-            q_vec = self.embed_model.encode(
-            [f"query: {skill_query}"],
-            normalize_embeddings=True,
-            show_progress_bar=False,
-        )[0]
-        dense_scores = self.embeddings @ q_vec
+        dense_scores = None
+        if self.embed_model is not None:
+            with redirect_stdout(sys.stderr):
+                q_vec = self.embed_model.encode(
+                    [f"query: {skill_query}"],
+                    normalize_embeddings=True,
+                    show_progress_bar=False,
+                )[0]
+            dense_scores = self.embeddings @ q_vec
         q_tokens = self._tokenize(skill_query)
         bm25_scores = self.bm25.get_scores(q_tokens) if q_tokens else np.zeros(len(self.courses))
 
@@ -121,7 +125,7 @@ class LocalCourseIndex:
             return []
 
         idx_only = [i for i, _ in valid_indices]
-        dense_rank = {
+        dense_rank = {} if dense_scores is None else {
             idx: r for r, idx in enumerate(
                 sorted(idx_only, key=lambda i: dense_scores[i], reverse=True), start=1
             )
@@ -135,13 +139,16 @@ class LocalCourseIndex:
         scored = []
         for idx, tier in valid_indices:
             c = self.courses[idx]
-            rrf = (1.0 / (60 + dense_rank[idx])) + (1.0 / (60 + bm25_rank[idx]) if idx in bm25_rank else 0.0)
+            if idx not in bm25_rank and idx not in dense_rank:
+                continue
+            rrf = (1.0 / (60 + dense_rank[idx]) if idx in dense_rank else 0.0)
+            rrf += (1.0 / (60 + bm25_rank[idx]) if idx in bm25_rank else 0.0)
             # 전공 우선 + 개요 누락 과목 감점
             if c.get("group_type", 0) == 0:
                 rrf *= 1.15
             if not (c.get("primary_overview") or "").strip():
                 rrf *= 0.65
-            scored.append((idx, tier, rrf, float(dense_scores[idx]), float(bm25_scores[idx])))
+            scored.append((idx, tier, rrf, float(dense_scores[idx]) if dense_scores is not None else None, float(bm25_scores[idx])))
 
         scored.sort(key=lambda x: x[2], reverse=True)
 
@@ -160,7 +167,7 @@ class LocalCourseIndex:
                 "combined_notes": c.get("combined_notes", ""),
                 "overview_snippet": ov[:240] + ("..." if len(ov) > 240 else ""),
                 "has_meaningful_weekly": c.get("has_meaningful_weekly", False),
-                "scores": {"rrf": round(rrf, 5), "semantic": round(d_score, 4), "bm25": round(b_score, 3)},
+                "scores": {"rrf": round(rrf, 5), "semantic": round(d_score, 4) if d_score is not None else None, "bm25": round(b_score, 3)},
             })
         return results
 
@@ -197,7 +204,7 @@ def search_courses_by_skill(
     top_k: int = 8,
 ) -> dict[str, Any]:
     """
-    특정 하드 스킬 또는 소프트 스킬 키워드로 한국외대 2026-2 서울캠퍼스 과목을 하이브리드 검색합니다.
+    특정 하드 스킬 또는 소프트 스킬 키워드로 한국외대 2026-2 서울캠퍼스 과목을 검색합니다. 검색 방식은 실행 설정에 따릅니다.
     - skill_query: 구체적인 학문/역량 키워드 (예: "국제무역법 CISG 계약", "동아시아 거시경제 일본 물가 금리")
     - main_major: 학생 본전공 공식 학과명 (예: "국제통상학과")
     - double_major: 이중/부전공 공식 학과명 (없으면 None)
