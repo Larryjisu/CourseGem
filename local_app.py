@@ -78,6 +78,7 @@ def run_codex(prompt, out_file, phase):
         f"{prefix}.command": sys.executable,
         f"{prefix}.args": [str(BASE_DIR / "mcp_server.py")],
         f"{prefix}.tool_timeout_sec": 360,
+        f"{prefix}.env_vars": ["HF_HOME", "HF_HUB_OFFLINE", "OMP_NUM_THREADS", "MKL_NUM_THREADS"],
         f"{prefix}.enabled_tools": ["list_departments", "search_courses_by_skill", "get_course_syllabus"],
         f"{prefix}.default_tools_approval_mode": "auto",
     }
