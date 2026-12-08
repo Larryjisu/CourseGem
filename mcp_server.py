@@ -87,6 +87,7 @@ class LocalCourseIndex:
         tier_filter: str | None = None,
         include_ge: bool = False,
         top_k: int = 8,
+        include_other_candidate: bool = False,
     ) -> list[dict[str, Any]]:
         dense_scores = None
         if self.embed_model is not None:
@@ -152,8 +153,14 @@ class LocalCourseIndex:
 
         scored.sort(key=lambda x: x[2], reverse=True)
 
+        selected = scored[:top_k]
+        if include_other_candidate and not any(row[1] == "타전공" for row in selected):
+            other = next((row for row in scored if row[1] == "타전공"), None)
+            if other is not None:
+                selected = [*selected[:top_k - 1], other]
+
         results = []
-        for idx, tier, rrf, d_score, b_score in scored[:top_k]:
+        for idx, tier, rrf, d_score, b_score in selected:
             c = self.courses[idx]
             ov = (c.get("primary_overview") or "").replace("\n", " ").strip()
             results.append({
@@ -225,6 +232,41 @@ def search_courses_by_skill(
 
 
 @mcp.tool(annotations=READ_ONLY)
+def search_courses_by_skills(
+    skill_queries: list[str],
+    main_major: str,
+    double_major: str | None = None,
+    include_ge: bool = False,
+    top_k_per_skill: int = 5,
+) -> dict[str, Any]:
+    """모든 역량의 구체적인 과목 검색어를 한 번에 받아 역량별 후보를 반환합니다.
+
+    skill_queries에는 역량마다 학문 키워드로 구성한 검색어를 하나씩 넣으세요.
+    각 검색어는 개별 점수로 평가하며, 관련 타전공 과목이 있다면 결과에 포함합니다.
+    """
+    queries = list(dict.fromkeys(query.strip() for query in skill_queries if query.strip()))
+    if not queries or len(queries) > 10:
+        raise ValueError("서로 다른 검색어가 1~10개 필요합니다.")
+    index = get_index()
+    limit = max(1, min(top_k_per_skill, 8))
+    groups = [
+        {
+            "query": query,
+            "courses": index.search(
+                skill_query=query,
+                main_major=main_major,
+                double_major=double_major,
+                include_ge=include_ge,
+                top_k=limit,
+                include_other_candidate=True,
+            ),
+        }
+        for query in queries
+    ]
+    return {"count": len(groups), "results": groups}
+
+
+@mcp.tool(annotations=READ_ONLY)
 def get_course_syllabus(base_code: str) -> dict[str, Any]:
     """
     과목 코드(base_code)의 공식 강의계획서 원문 전체(개요, 주차별 내용, 개설 분반, 수강제한 비고, 원문 URL)를 조회합니다.
@@ -290,8 +332,8 @@ def curate_career_roadmap(
 - 희망 진로: {career_goal}
 
 [실행 절차]
-1. **직무 역량 분해 (웹서칭 활용):** 웹 검색이 가능하면 최신 채용 공고/직무 요건을 조사하여 '{career_goal}'에 필요한 핵심 **하드 스킬(3~4개)**과 **소프트 스킬(2~3개)**을 정의하세요.
-2. **스킬별 다중 검색:** 먼저 `list_departments`로 공식 학과명을 확인한 뒤, 도출한 각 스킬마다 구체적인 학문 키워드로 `search_courses_by_skill`을 개별 호출하세요. 본전공·이중전공뿐 아니라 `tier_filter="타전공"` 호출을 최소 1회 포함해 타과 숨은 과목을 발굴하세요.
+1. **직무 역량 분해 (웹서칭 활용):** 웹 검색이 가능하면 희망 진로 전체에 대해 최신 채용 공고와 직무 요건을 한 번에 검색하여 '{career_goal}'에 필요한 핵심 **하드 스킬(3~4개)**과 **소프트 스킬(2~3개)**을 정의하세요.
+2. **전체 스킬 일괄 검색:** 학과명을 확인한 뒤, 스킬별 검색어를 하나의 배열로 묶어 `search_courses_by_skills`를 한 번만 호출하세요. 반환되는 타전공 후보도 함께 검토하세요.
 3. **강의계획서 원문 검증:** 최종 추천 후보 8~12개 과목은 반드시 `get_course_syllabus`로 개요·주차별 내용·수강제한 비고를 직접 확인하세요. 강의계획서에 없는 주차나 내용은 절대 지어내지 마세요.
 4. **난도·학년별 로드맵 작성:**
    - **① 스킬-과목 매핑 표** (하드/소프트 스킬별로 어떤 과목이 어떤 주차 내용으로 연결되는지 원문 인용)

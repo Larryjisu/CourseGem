@@ -83,7 +83,7 @@ def run_codex(prompt, out_file, phase):
         f"{prefix}.args": [str(BASE_DIR / "mcp_server.py")],
         f"{prefix}.tool_timeout_sec": 360,
         f"{prefix}.env_vars": ["HF_HOME", "HF_HUB_OFFLINE", "OMP_NUM_THREADS", "MKL_NUM_THREADS"],
-        f"{prefix}.enabled_tools": ["list_departments", "search_courses_by_skill", "get_course_syllabus"],
+        f"{prefix}.enabled_tools": ["list_departments", "search_courses_by_skills", "get_course_syllabus"],
         f"{prefix}.default_tools_approval_mode": "auto",
         f"{prefix}.env.HUFS_SEARCH_MODE": os.getenv("HUFS_SEARCH_MODE", "bm25"),
     }
@@ -344,8 +344,8 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
 {json.dumps(transcript, ensure_ascii=False)}
 
 [필수 절차]
-1. 웹 검색 또는 직무 분석으로 학생 답변에 특화된 핵심 하드 스킬 3~4개, 소프트 스킬 2~3개를 도출하라.
-2. hufs-curator MCP의 `list_departments`로 공식 학과명을 확인하고, 각 스킬마다 `search_courses_by_skill`을 개별 호출하라 (`tier_filter="타전공"` 최소 1회 포함).
+1. 전체 진로와 답변을 묶어 실제 담당업무를 한 번에 웹 검색하거나 직무를 분석하라. 특정 사이트를 정해 두거나 스킬마다 다시 웹 검색하지 마라. 학생의 답변에 특화된 하드 스킬 3~4개와 소프트 스킬 2~3개를 도출하라.
+2. 하드·소프트 스킬의 학문 키워드를 한 배열에 담고 hufs-curator MCP의 `search_courses_by_skills`를 정확히 한 번 호출하라. 검색어는 스킬별로 넣고, 반환된 타전공 후보도 검토하라. 학과명이 불확실한 경우에만 `list_departments`를 호출하라.
 3. 최종 추천할 모든 과목(총 8~12개)은 반드시 `get_course_syllabus`로 개요·주차별 내용·수강제한 비고를 직접 확인하라. 원문에 없는 내용은 절대 지어내지 마라.
 최종 응답으로 아래 형식의 JSON만 출력하라.
 
