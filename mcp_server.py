@@ -1,4 +1,5 @@
 from contextlib import redirect_stdout
+from functools import lru_cache
 import csv
 import json
 import os
@@ -14,6 +15,7 @@ os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
 import numpy as np
 from kiwipiepy import Kiwi
 from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 from rank_bm25 import BM25Okapi
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -45,17 +47,19 @@ def is_same_major(selected_dept: str | None, course_dept: str) -> bool:
     return any(selected_dept in g and course_dept in g for g in DEPT_EQUIV_GROUPS)
 
 
+@lru_cache(maxsize=1)
+def load_metadata(index_dir=INDEX_DIR):
+    with (index_dir / "courses_clean.json").open(encoding="utf-8") as source:
+        return json.load(source)
+
+
 class LocalCourseIndex:
     """최초 도구 호출 시 한 번만 인덱스와 E5-small 모델을 메모리에 로드."""
 
     def __init__(self, index_dir: Path = INDEX_DIR):
-        with open(index_dir / "courses_clean.json", "r", encoding="utf-8") as f:
-            meta = json.load(f)
+        meta = load_metadata(index_dir)
         self.courses: list[dict[str, Any]] = meta["courses"]
         self.departments: list[str] = meta["departments"]
-        self.course_by_code: dict[str, dict[str, Any]] = {
-            c["base_code"]: c for c in self.courses
-        }
         with open(index_dir / "bm25_tokens.pkl", "rb") as f:
             self.bm25 = BM25Okapi(pickle.load(f))
         self.embeddings: np.ndarray = np.load(index_dir / "embeddings.npy")
@@ -172,16 +176,17 @@ def get_index() -> LocalCourseIndex:
 
 
 mcp = FastMCP("hufs-major-curator")
+READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def list_departments() -> dict[str, Any]:
     """한국외대 서울캠퍼스 공식 개설 학과/전공 목록(69개)을 반환합니다. 검색 전 정확한 학과명 확인에 사용하세요."""
-    idx = get_index()
-    return {"count": len(idx.departments), "departments": idx.departments}
+    departments = load_metadata()["departments"]
+    return {"count": len(departments), "departments": departments}
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def search_courses_by_skill(
     skill_query: str,
     main_major: str,
@@ -212,14 +217,13 @@ def search_courses_by_skill(
     return {"query": skill_query, "count": len(results), "courses": results}
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def get_course_syllabus(base_code: str) -> dict[str, Any]:
     """
     과목 코드(base_code)의 공식 강의계획서 원문 전체(개요, 주차별 내용, 개설 분반, 수강제한 비고, 원문 URL)를 조회합니다.
     최종 로드맵에 포함할 과목은 반드시 이 도구로 원문과 난이도/선수조건을 검증하세요.
     """
-    idx = get_index()
-    c = idx.course_by_code.get(base_code)
+    c = next((course for course in load_metadata()["courses"] if course["base_code"] == base_code), None)
     if not c:
         return {"error": f"과목 코드 '{base_code}'를 찾을 수 없습니다."}
     if not c.get("is_active", True):

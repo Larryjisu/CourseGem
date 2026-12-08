@@ -74,12 +74,17 @@ def run_codex(prompt, out_file, phase):
     if not executable:
         raise FileNotFoundError("codex")
     prefix = "mcp_servers.hufs-curator"
+    mcp_settings = {
+        f"{prefix}.command": sys.executable,
+        f"{prefix}.args": [str(BASE_DIR / "mcp_server.py")],
+        f"{prefix}.tool_timeout_sec": 360,
+        f"{prefix}.enabled_tools": ["list_departments", "search_courses_by_skill", "get_course_syllabus"],
+        f"{prefix}.default_tools_approval_mode": "auto",
+    }
     token = CHATGPT.access_token()
     if token:
         reply = run_plan_turn(executable, BASE_DIR, {
-            f"{prefix}.command": sys.executable,
-            f"{prefix}.args": [str(BASE_DIR / "mcp_server.py")],
-            f"{prefix}.tool_timeout_sec": 360,
+            **mcp_settings,
             "web_search": "live",
             "shell_environment_policy.exclude": ["ACCESS_TOKEN"],
         }, token, prompt, 900 if phase == "matching" else 180, JOB_STATE["logs"])
@@ -89,9 +94,7 @@ def run_codex(prompt, out_file, phase):
     command = [
         executable, "exec", "--skip-git-repo-check", "--sandbox", "read-only",
         "--model", os.getenv("HUFS_CODEX_MODEL", "gpt-5.6-luna"),
-        "-c", f"{prefix}.command={json.dumps(sys.executable)}",
-        "-c", f"{prefix}.args={json.dumps([str(BASE_DIR / 'mcp_server.py')])}",
-        "-c", f"{prefix}.tool_timeout_sec=360",
+        *(argument for key, value in mcp_settings.items() for argument in ("-c", f"{key}={json.dumps(value)}")),
         "-c", 'web_search="live"',
         "--output-last-message", str(out_file), "-",
     ]
@@ -159,6 +162,19 @@ JOB_STATE: dict[str, Any] = {
 MAX_QUESTIONS = 3
 
 
+def has_indexed_courses(result: dict[str, Any]) -> bool:
+    return any(
+        isinstance(course, dict)
+        and isinstance(course.get("base_code"), str)
+        and course["base_code"] in COURSE_BY_CODE
+        and COURSE_BY_CODE[course["base_code"]].get("is_active", True)
+        for key in ("hard_skills", "soft_skills")
+        for skill in (result.get(key) or [])
+        if isinstance(skill, dict)
+        for course in (skill.get("courses") or [])
+    )
+
+
 def load_store() -> dict[str, Any]:
     if not MINES_FILE.exists():
         default = {
@@ -175,6 +191,8 @@ def load_store() -> dict[str, Any]:
         store = json.load(f)
     for mine in store["mines"]:
         phase = mine["phase"]
+        if phase == "completed" and not has_indexed_courses(mine):
+            mine.update(phase="failed", retry_phase="matching")
         if phase in {"clarifying", "matching"} and not (
             JOB_STATE["running"] and JOB_STATE["mine_id"] == mine["id"]
         ):
@@ -357,8 +375,22 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
         run_codex(prompt, out_file, JOB_STATE['phase'])
 
         parsed = extract_json_from_file_or_text(out_file, JOB_STATE["logs"])
-        if not parsed or (not parsed.get("hard_skills") and not parsed.get("soft_skills")):
+        if not isinstance(parsed, dict):
             raise RuntimeError("스킬·과목 매칭 JSON 결과를 생성하지 못했습니다.")
+        for key in ("hard_skills", "soft_skills"):
+            skills = parsed.get(key)
+            parsed[key] = [
+                {**skill, "courses": [
+                    item for item in (skill.get("courses") or [])
+                    if isinstance(item, dict) and isinstance(item.get("base_code"), str)
+                    and item["base_code"] in COURSE_BY_CODE
+                    and COURSE_BY_CODE[item["base_code"]].get("is_active", True)
+                ]}
+                for skill in (skills if isinstance(skills, list) else [])
+                if isinstance(skill, dict)
+            ]
+        if not has_indexed_courses(parsed):
+            raise RuntimeError("강의계획서에서 확인할 수 있는 과목을 찾지 못했습니다. 답변은 저장되었으며 과목 검색을 다시 시도할 수 있습니다.")
 
         with STORE_LOCK:
             store = load_store()
