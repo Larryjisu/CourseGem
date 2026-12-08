@@ -156,6 +156,9 @@ JOB_STATE: dict[str, Any] = {
 }
 
 
+MAX_QUESTIONS = 3
+
+
 def load_store() -> dict[str, Any]:
     if not MINES_FILE.exists():
         default = {
@@ -169,7 +172,21 @@ def load_store() -> dict[str, Any]:
         save_store(default)
         return default
     with open(MINES_FILE, "r", encoding="utf-8") as f:
-        return json.load(f)
+        store = json.load(f)
+    for mine in store["mines"]:
+        phase = mine["phase"]
+        if phase in {"clarifying", "matching"} and not (
+            JOB_STATE["running"] and JOB_STATE["mine_id"] == mine["id"]
+        ):
+            mine.update(phase="failed", retry_phase=phase)
+        if phase == "waiting_answers" and "answers" not in mine:
+            # Migrate a pending batch without bringing its unseen follow-ups forward.
+            mine["answers"] = []
+            mine["questions"] = mine["questions"][:1]
+            for msg in mine["messages"]:
+                if msg.get("type") == "questions":
+                    msg["questions"] = msg["questions"][:1]
+    return store
 
 
 def save_store(data: dict[str, Any]) -> None:
@@ -197,36 +214,31 @@ def extract_json_from_file_or_text(path: Path, logs: list[str]) -> dict[str, Any
     return None
 
 
-def _run_codex_phase1(mine_id: str, user_text: str, profile: dict[str, Any]) -> None:
+def _run_codex_phase1(mine_id: str, profile: dict[str, Any]) -> None:
     out_file = EXPORT_DIR / f"tmp_p1_{mine_id}.json"
     out_file.unlink(missing_ok=True)
-
-    JOB_STATE.update({
-        "running": True,
-        "mine_id": mine_id,
-        "phase": "clarifying",
-        "logs": [f"[1단계] '{user_text}'에 대한 진로 구체화 질문(1Q~3Q)을 생성 중..."],
-        "error": None,
-    })
+    with STORE_LOCK:
+        mine = next(m for m in load_store()["mines"] if m["id"] == mine_id)
+    number = len(mine["questions"]) + 1
+    transcript = json.dumps(list(zip(mine["questions"], mine.get("answers", []))), ensure_ascii=False)
+    JOB_STATE["logs"] = [f"{number}번째 진로 질문을 생성 중입니다."]
 
     prompt = f"""
 너는 한국외대 서울캠퍼스 전공 큐레이터 에이전트다.
 학생 정보: 본전공 {profile['main_major']}, 이중(부)전공 {profile.get('double_major') or '없음'}, 현재 {profile['current_grade']}.
-학생이 방금 입력한 계획: "{user_text}"
+처음 입력한 진로: {json.dumps(mine["messages"][0]["text"], ensure_ascii=False)}
+지금까지의 [질문, 답변] 순서쌍: {transcript}
 
-[임무]
-아직 과목을 추천하지 말고, 학생의 모호한 진로를 구체화하기 위한 핵심 질문 최대 3개(1Q, 2Q, 3Q)만 설계하라.
-(예: 관심 국가/권역, 세부 직무 성격, 선호하는 업무 방식 등)
-최종 응답으로 아래 형식의 JSON만 출력하라.
+이번 차례에 보여 줄 {number}번째 질문을 정확히 하나만 작성하라.
+이전 답변이 있으면 그 답변에서 나온 구체적인 선택을 이어 받아 물어라.
+이미 답한 주제나 서로 다른 질문을 한 문장에 묶어서 묻지 마라.
+학생이 선택할 수 있는 예시는 한 질문 아래 괄호로 넣어도 된다.
+향후 질문을 미리 생성하거나 과목을 추천하지 마라. 번호는 앱이 붙인다.
+최종 응답으로 JSON만 출력하라.
 
 {{
-  "career_label": "짧은 진로명 (예: 국제통상전문가)",
-  "intro": "짧은 안내 문장 1줄",
-  "questions": [
-    "1Q. 구체화 질문 1 (선택지 예시 포함)",
-    "2Q. 구체화 질문 2",
-    "3Q. 구체화 질문 3"
-  ]
+  "career_label": "짧은 진로명",
+  "question": "이번에 물을 질문 한 문장"
 }}
 """.strip()
 
@@ -234,8 +246,10 @@ def _run_codex_phase1(mine_id: str, user_text: str, profile: dict[str, Any]) -> 
         run_codex(prompt, out_file, JOB_STATE['phase'])
 
         parsed = extract_json_from_file_or_text(out_file, JOB_STATE["logs"])
-        if not parsed or not parsed.get("questions"):
-            raise RuntimeError("1Q~3Q JSON 결과를 생성하지 못했습니다.")
+        question = parsed.get("question") if isinstance(parsed, dict) else None
+        if not isinstance(question, str) or not question.strip() or "\n" in question.strip():
+            raise RuntimeError("진로 질문 한 개를 생성하지 못했습니다.")
+        question = f"{number}Q. " + re.sub(r"^\d+Q[.\s]+", "", question.strip())
 
         with STORE_LOCK:
             store = load_store()
@@ -243,16 +257,15 @@ def _run_codex_phase1(mine_id: str, user_text: str, profile: dict[str, Any]) -> 
                 if m["id"] == mine_id:
                     m["career_goal"] = parsed.get("career_label") or m["career_goal"]
                     m["phase"] = "waiting_answers"
-                    m["questions"] = parsed["questions"][:3]
+                    m["questions"].append(question)
                     m["messages"].append({
                         "role": "agent",
                         "type": "questions",
-                        "intro": parsed.get("intro", "질문을 통해 모호한 진로를 좁혀볼게요."),
-                        "questions": parsed["questions"][:3],
+                        "questions": [question],
                     })
                     break
             save_store(store)
-        JOB_STATE["logs"].append("[완료] 1Q~3Q 질문 생성 완료.")
+        JOB_STATE["logs"].append("[완료] 진로 질문 생성 완료.")
     except FileNotFoundError:
         JOB_STATE["error"] = "'codex' 명령어를 찾을 수 없습니다. Codex CLI 설치 및 로그인을 확인하세요."
     except Exception as e:
@@ -264,13 +277,13 @@ def _run_codex_phase1(mine_id: str, user_text: str, profile: dict[str, Any]) -> 
                 store = load_store()
                 for mine in store["mines"]:
                     if mine["id"] == mine_id:
-                        mine["phase"] = "failed"
+                        mine.update(phase="failed", retry_phase="clarifying")
                         save_store(store)
                         break
             JOB_STATE["running"] = False
 
 
-def _run_codex_phase2(mine_id: str, answers: str, profile: dict[str, Any]) -> None:
+def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
     out_file = EXPORT_DIR / f"tmp_p2_{mine_id}.json"
     out_file.unlink(missing_ok=True)
 
@@ -288,7 +301,11 @@ def _run_codex_phase2(mine_id: str, answers: str, profile: dict[str, Any]) -> No
         "error": None,
     })
 
-    q_text = "\n".join(mine.get("questions", []))
+    questions = mine.get("questions", [])
+    answers = mine.get("answers", [])
+    transcript = list(zip(questions, answers))
+    if len(questions) != len(answers):
+        transcript = {"questions": questions, "answers": answers}
     prompt = f"""
 너는 한국외대 서울캠퍼스 전공 큐레이터 에이전트다. 다음 하네스 규칙을 따르라.
 {(BASE_DIR / 'HARNESS.md').read_text(encoding='utf-8')}
@@ -296,10 +313,8 @@ def _run_codex_phase2(mine_id: str, answers: str, profile: dict[str, Any]) -> No
 - 이중(부)전공: {profile.get('double_major') or '없음'}
 - 현재 학년: {profile['current_grade']}
 - 초기 희망 진로: {mine['career_goal']}
-- 질문(1Q~3Q):
-{q_text}
-- 학생 답변:
-{answers}
+- 대화에서 수집한 진로 질문과 학생 답변:
+{json.dumps(transcript, ensure_ascii=False)}
 
 [필수 절차]
 1. 웹 검색 또는 직무 분석으로 학생 답변에 특화된 핵심 하드 스킬 3~4개, 소프트 스킬 2~3개를 도출하라.
@@ -372,7 +387,7 @@ def _run_codex_phase2(mine_id: str, answers: str, profile: dict[str, Any]) -> No
                 store = load_store()
                 for mine in store["mines"]:
                     if mine["id"] == mine_id:
-                        mine["phase"] = "waiting_answers"
+                        mine.update(phase="failed", retry_phase="matching")
                         save_store(store)
                         break
             JOB_STATE["running"] = False
@@ -440,6 +455,7 @@ def create_mine(req: NewMineRequest):
         "career_goal": text[:28],
         "phase": "clarifying",
         "questions": [],
+        "answers": [],
         "messages": [{"role": "user", "text": text}],
         "summary": "",
         "hard_skills": [],
@@ -450,7 +466,7 @@ def create_mine(req: NewMineRequest):
 
     mine_phase = 'clarifying'
     JOB_STATE.update(running=True, mine_id=mine_id, phase=mine_phase, logs=[], error=None, started_at=time.time())
-    t = threading.Thread(target=_run_codex_phase1, args=(mine_id, text, store["profile"]), daemon=True)
+    t = threading.Thread(target=_run_codex_phase1, args=(mine_id, store["profile"]), daemon=True)
     t.start()
     return {"mine": new_mine}
 
@@ -472,12 +488,13 @@ def answer_mine(mine_id: str, req: AnswerRequest):
     if mine["phase"] != "waiting_answers":
         raise HTTPException(409, "답변을 기다리는 Mine이 아닙니다.")
     mine["messages"].append({"role": "user", "text": ans})
-    mine["phase"] = "matching"
+    mine.setdefault("answers", []).append(ans)
+    mine_phase = "clarifying" if len(mine["answers"]) < MAX_QUESTIONS else "matching"
+    mine["phase"] = mine_phase
     save_store(store)
-
-    mine_phase = 'matching'
     JOB_STATE.update(running=True, mine_id=mine_id, phase=mine_phase, logs=[], error=None, started_at=time.time())
-    t = threading.Thread(target=_run_codex_phase2, args=(mine_id, ans, store["profile"]), daemon=True)
+    worker = _run_codex_phase1 if mine_phase == "clarifying" else _run_codex_phase2
+    t = threading.Thread(target=worker, args=(mine_id, store["profile"]), daemon=True)
     t.start()
     return {"status": "started"}
 
@@ -493,11 +510,12 @@ def retry_mine(mine_id: str):
         raise HTTPException(status_code=404, detail="Mine을 찾을 수 없습니다.")
     if mine["phase"] != "failed":
         raise HTTPException(status_code=409, detail="실패한 Mine만 재시도할 수 있습니다.")
-    first_user_msg = next((m.get("text", "") for m in mine.get("messages", []) if m.get("role") == "user"), mine["career_goal"])
-    mine["phase"] = "clarifying"
+    phase = mine.get("retry_phase", "clarifying")
+    mine["phase"] = phase
     save_store(store)
-    JOB_STATE.update(running=True, mine_id=mine_id, phase="clarifying", logs=[], error=None, started_at=time.time())
-    t = threading.Thread(target=_run_codex_phase1, args=(mine_id, first_user_msg, store["profile"]), daemon=True)
+    JOB_STATE.update(running=True, mine_id=mine_id, phase=phase, logs=[], error=None, started_at=time.time())
+    worker = _run_codex_phase2 if phase == "matching" else _run_codex_phase1
+    t = threading.Thread(target=worker, args=(mine_id, store["profile"]), daemon=True)
     t.start()
     return {"status": "retrying"}
 
@@ -525,23 +543,24 @@ def load_demo_mines():
             "career_goal": "국제통상전문가",
             "phase": "completed",
             "questions": [
-                "1Q. 특정 국가·권역(미국/EU/중국/일본) 특화를 원하나요, 다자 통상(WTO·FTA) 전반을 원하나요?",
-                "2Q. 통상법·계약 실무 쪽에 가까운가요, 거시·환율·산업정책 분석 쪽에 가까운가요?",
-                "3Q. 영어 외에 활용하고 싶은 제2외국어나 원어강의 수용 범위가 있나요?",
+                "1Q. 어느 지역이나 통상 이슈에 관심이 있나요?",
+                "2Q. 동아시아 통상 문제를 통상법으로 분석하고 싶나요, 거시경제와 환율로 분석하고 싶나요?",
+                "3Q. 통상법과 거시경제 과목을 들을 때 어떤 수업 언어를 선호하나요?",
             ],
             "messages": [
                 {"role": "user", "text": "국제통상전문가 되고파"},
-                {
-                    "role": "agent",
-                    "type": "questions",
-                    "intro": "질문을 통해 모호한 진로를 좁혀볼게요.",
-                    "questions": [
-                        "1Q. 특정 국가·권역(미국/EU/중국/일본) 특화를 원하나요, 다자 통상(WTO·FTA) 전반을 원하나요?",
-                        "2Q. 통상법·계약 실무 쪽에 가까운가요, 거시·환율·산업정책 분석 쪽에 가까운가요?",
-                        "3Q. 영어 외에 활용하고 싶은 제2외국어나 원어강의 수용 범위가 있나요?",
-                    ],
-                },
-                {"role": "user", "text": "1Q. 다자 통상 + 동아시아 2Q. 통상법이랑 거시·환율 둘 다 3Q. 영어 위주"},
+                {"role": "agent", "type": "questions", "questions": [
+                    "1Q. 어느 지역이나 통상 이슈에 관심이 있나요?",
+                ]},
+                {"role": "user", "text": "다자 통상과 동아시아에 관심 있어요."},
+                {"role": "agent", "type": "questions", "questions": [
+                    "2Q. 동아시아 통상 문제를 통상법으로 분석하고 싶나요, 거시경제와 환율로 분석하고 싶나요?",
+                ]},
+                {"role": "user", "text": "통상법과 거시·환율을 함께 공부하고 싶어요."},
+                {"role": "agent", "type": "questions", "questions": [
+                    "3Q. 통상법과 거시경제 과목을 들을 때 어떤 수업 언어를 선호하나요?",
+                ]},
+                {"role": "user", "text": "영어 위주로 듣고 싶어요."},
                 {"role": "agent", "type": "result", "summary": "1Q~3Q 답변을 바탕으로 다자 통상법·거시경제 하드스킬과 협상·이슈 토론 소프트스킬을 2~4학년 단계로 묶었습니다."},
             ],
             "summary": "1Q~3Q 답변을 바탕으로 다자 통상법·거시경제 하드스킬과 협상·이슈 토론 소프트스킬을 2~4학년 단계로 묶었습니다.",
@@ -762,8 +781,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <footer class="shrink-0 border-t border-slate-800 bg-slate-950/95 p-3">
       <div class="max-w-3xl mx-auto flex gap-2">
         <input id="planInput" type="text"
-          placeholder="너의 계획을 알려줘 (예: 국제통상전문가 되고파 / 1Q~3Q 답변 입력)"
-          onkeydown="if(event.key==='Enter') handleSend()"
+          placeholder="너의 계획을 알려줘"
+          onkeydown="if(event.key==='Enter' && !event.isComposing) handleSend()"
           class="flex-1 rounded-xl bg-slate-900 border border-slate-700 px-4 py-3 text-sm text-white placeholder-slate-500 focus:border-[#12b981] focus:outline-none" />
         <button id="sendBtn" onclick="handleSend()"
           class="rounded-xl bg-[#12b981] hover:bg-emerald-400 px-5 py-3 text-sm font-bold text-slate-950 disabled:opacity-40">
@@ -948,7 +967,7 @@ function renderCurrentView() {
   mineView.classList.remove('hidden');
   document.getElementById('viewTitle').textContent = `[${mine.title}] ${mine.career_goal}`;
   document.getElementById('viewSub').textContent =
-    mine.phase === 'waiting_answers' ? '1Q~3Q 답변 대기 중' : (mine.phase === 'completed' ? '스킬 매칭 완료' : (mine.phase === 'failed' ? '질문 생성 실패 · 계획을 다시 입력해 주세요' : 'Codex 처리 중...'));
+    mine.phase === 'waiting_answers' ? '답변 대기 중' : (mine.phase === 'completed' ? '스킬 매칭 완료' : (mine.phase === 'failed' ? '작업 중단 · 다시 시도할 수 있어요' : 'Codex 처리 중...'));
 
   actions.innerHTML = mine.phase === 'completed' ? `
     <div class="flex rounded-lg border border-slate-700 overflow-hidden text-xs">
@@ -959,7 +978,7 @@ function renderCurrentView() {
   ` : '';
 
   input.placeholder = mine.phase === 'waiting_answers'
-    ? '1Q, 2Q, 3Q에 대한 답변을 편하게 적어줘 (예: 1Q. 다자통상 2Q. 통상법과 환율 3Q. 영어 위주)'
+    ? '위 질문에 답해 주세요'
     : '추가 조건이나 새 계획을 입력해줘';
 
   renderMineDetail(mine);
@@ -987,7 +1006,7 @@ function renderMineDetail(mine) {
     } else if (msg.type === 'questions') {
       html += `
         <div class="rounded-2xl bg-slate-900/90 border border-slate-800 p-5 space-y-3">
-          <div class="text-xs font-semibold text-emerald-400">${esc(msg.intro || '질문을 통해 모호한 진로를 좁혀볼게요.')} <span class="text-slate-500">(질문은 최대 3개)</span></div>
+          <div class="text-xs font-semibold text-emerald-400">${esc(msg.intro || '진로 질문')}</div>
           <div class="space-y-2.5">
             ${(msg.questions || []).map(q => `<div class="rounded-xl bg-slate-950 border border-slate-800 px-4 py-3 text-sm text-slate-200">${esc(q)}</div>`).join('')}
           </div>
@@ -1000,8 +1019,8 @@ function renderMineDetail(mine) {
     html += `
       <div class="rounded-2xl bg-red-950/40 border border-red-800/70 p-4 flex items-center justify-between gap-3">
         <div>
-          <div class="text-xs font-bold text-red-300">질문(1Q~3Q) 생성이 중단되었습니다</div>
-          <p class="mt-1 text-xs text-slate-300">같은 계획으로 바로 다시 시도하거나, 아래 입력창에 새 계획을 입력할 수 있습니다.</p>
+          <div class="text-xs font-bold text-red-300">작업이 중단되었습니다</div>
+          <p class="mt-1 text-xs text-slate-300">지금까지의 답변을 바탕으로 멈춘 단계부터 다시 시도할 수 있습니다.</p>
         </div>
         <button onclick="retryMine('${mine.id}')" class="shrink-0 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-3.5 py-2 text-xs font-bold text-slate-950">
           다시 시도
@@ -1013,7 +1032,7 @@ function renderMineDetail(mine) {
   if (mine.phase === 'completed') {
     html += `
       <div class="rounded-2xl bg-slate-900 border border-emerald-900/60 p-4">
-        <div class="text-xs font-bold text-emerald-400">1Q · 2Q · 3Q 기반 추천 전략</div>
+        <div class="text-xs font-bold text-emerald-400">답변을 바탕으로 만든 추천 전략</div>
         <p class="mt-1.5 text-sm text-slate-200 leading-relaxed">${esc(mine.summary || '')}</p>
       </div>`;
 
@@ -1228,7 +1247,7 @@ function renderJobBar() {
     document.getElementById('liveLogTitle').textContent = job.error
       ? `오류: ${job.error}`
       : (job.phase === 'clarifying'
-          ? `Codex가 1Q~3Q 질문을 만들고 있습니다...${sec}`
+          ? `Codex가 다음 진로 질문을 만들고 있습니다...${sec}`
           : `Codex가 웹서칭 · MCP 과목 검증을 실행 중입니다...${sec}`);
     const pre = document.getElementById('liveLogPre');
     pre.textContent = (job.logs || []).join('\n');
