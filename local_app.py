@@ -320,7 +320,10 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
     })
 
     questions = mine.get("questions", [])
-    answers = mine.get("answers", [])
+    answers = mine.get("answers")
+    if answers is None:
+        # Earlier releases collected the whole response in one message.
+        answers = [m["text"] for m in mine["messages"][1:] if m.get("role") == "user"]
     transcript = list(zip(questions, answers))
     if len(questions) != len(answers):
         transcript = {"questions": questions, "answers": answers}
