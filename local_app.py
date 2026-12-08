@@ -83,15 +83,19 @@ def run_codex(prompt, out_file, phase):
         f"{prefix}.args": [str(BASE_DIR / "mcp_server.py")],
         f"{prefix}.tool_timeout_sec": 360,
         f"{prefix}.env_vars": ["HF_HOME", "HF_HUB_OFFLINE", "OMP_NUM_THREADS", "MKL_NUM_THREADS"],
-        f"{prefix}.enabled_tools": ["list_departments", "search_courses_by_skills", "get_course_syllabus"],
+        f"{prefix}.enabled_tools": ["list_departments", "search_courses_by_skills", "get_course_syllabuses"],
         f"{prefix}.default_tools_approval_mode": "auto",
         f"{prefix}.env.HUFS_SEARCH_MODE": os.getenv("HUFS_SEARCH_MODE", "bm25"),
+    }
+    settings = {
+        **mcp_settings,
+        "web_search": "live",
+        "model_reasoning_effort": "low",
     }
     token = CHATGPT.access_token()
     if token:
         reply = run_plan_turn(executable, BASE_DIR, {
-            **mcp_settings,
-            "web_search": "live",
+            **settings,
             "shell_environment_policy.exclude": ["ACCESS_TOKEN"],
         }, token, prompt, 900 if phase == "matching" else 180, JOB_STATE["logs"])
         out_file.write_text(reply, encoding="utf-8")
@@ -100,8 +104,7 @@ def run_codex(prompt, out_file, phase):
     command = [
         executable, "exec", "--skip-git-repo-check", "--sandbox", "read-only",
         "--model", os.getenv("HUFS_CODEX_MODEL", "gpt-5.6-luna"),
-        *(argument for key, value in mcp_settings.items() for argument in ("-c", f"{key}={json.dumps(value)}")),
-        "-c", 'web_search="live"',
+        *(argument for key, value in settings.items() for argument in ("-c", f"{key}={json.dumps(value)}")),
         "--output-last-message", str(out_file), "-",
     ]
     env = os.environ.copy()
@@ -187,16 +190,26 @@ def load_store() -> dict[str, Any]:
     if not MINES_FILE.exists():
         default = {
             "profile": {
-                "main_major": "국제통상학과",
-                "double_major": "경영학전공",
-                "current_grade": "2학년",
+                "main_major": "",
+                "double_major": None,
+                "current_grade": "",
             },
+            "profile_configured": False,
             "mines": [],
         }
         save_store(default)
         return default
     with open(MINES_FILE, "r", encoding="utf-8") as f:
         store = json.load(f)
+    if "profile_configured" not in store:
+        profile = store["profile"]
+        used_legacy_defaults = profile == {
+            "main_major": "국제통상학과", "double_major": "경영학전공", "current_grade": "2학년",
+        }
+        store["profile_configured"] = bool(profile.get("main_major")) and (
+            not used_legacy_defaults
+            or any(not mine["id"].startswith("demo_") for mine in store["mines"])
+        )
     for mine in store["mines"]:
         phase = mine["phase"]
         if phase == "completed" and not has_indexed_courses(mine):
@@ -348,7 +361,7 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
 [필수 절차]
 1. 전체 진로와 답변을 묶어 실제 담당업무를 한 번에 웹 검색하거나 직무를 분석하라. 특정 사이트를 정해 두거나 스킬마다 다시 웹 검색하지 마라. 학생의 답변과 실제 담당업무를 바탕으로 하드·소프트를 합쳐 핵심 역량은 기본 {DEFAULT_SKILL_COUNT}개, 최대 {MAX_SKILL_COUNT}개로 도출하라. 다른 업무를 수행하는 데 필요하거나 추천할 과목이 달라질 때만 역량을 추가하라. 유형별 개수를 강제하지 말고 유사한 역량은 합쳐라.
 2. 하드·소프트 스킬의 학문 키워드를 한 배열에 담고 hufs-curator MCP의 `search_courses_by_skills`를 정확히 한 번 호출하라. 검색어는 스킬별로 넣고, 반환된 타전공 후보도 검토하라. 학과명이 불확실한 경우에만 `list_departments`를 호출하라.
-3. 최종 추천할 모든 과목(총 8~12개)은 반드시 `get_course_syllabus`로 개요·주차별 내용·수강제한 비고를 직접 확인하라. 원문에 없는 내용은 절대 지어내지 마라.
+3. 검색 결과에서 유력한 과목(최대 12개)을 골라 `get_course_syllabuses`를 정확히 한 번 호출하라. 반환된 개요·주차별 발췌·수강 비고에서 근거를 확인한 뒤 추천을 바로 작성하라. 확인한 범위 안에서 8~12개를 목표로 하되 근거가 부족하면 더 적게 추천하라.
 최종 응답으로 아래 형식의 JSON만 출력하라.
 
 {{
@@ -462,6 +475,7 @@ def get_state():
     return {
         "departments": DEPARTMENTS,
         "profile": store["profile"],
+        "profile_configured": store["profile_configured"],
         "mines": store["mines"],
         "job": {
             "running": JOB_STATE["running"],
@@ -477,8 +491,15 @@ def get_state():
 @app.post("/api/profile")
 @serialized
 def update_profile(req: ProfileUpdate):
+    if req.main_major not in DEPARTMENTS:
+        raise HTTPException(422, "본전공을 선택해 주세요.")
+    if req.double_major and (req.double_major not in DEPARTMENTS or req.double_major == req.main_major):
+        raise HTTPException(422, "이중(부)전공은 본전공과 다른 학과를 선택해 주세요.")
+    if req.current_grade not in {"1학년", "2학년", "3학년", "4학년"}:
+        raise HTTPException(422, "현재 학년을 선택해 주세요.")
     store = load_store()
     store["profile"] = req.model_dump()
+    store["profile_configured"] = True
     save_store(store)
     return {"status": "ok", "profile": store["profile"]}
 
@@ -493,6 +514,8 @@ def create_mine(req: NewMineRequest):
         raise HTTPException(status_code=400, detail="계획이나 희망 진로를 2자 이상 입력해 주세요.")
 
     store = load_store()
+    if not store["profile_configured"]:
+        raise HTTPException(409, "먼저 내 정보를 입력해 주세요.")
     next_num = len(store["mines"]) + 1
     mine_id = f"mine_{uuid.uuid4().hex[:6]}"
     new_mine = {
@@ -744,7 +767,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       </div>
       <button onclick="openProfileModal()" title="전공·학년 설정"
         class="rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:border-emerald-500">
-        내 전공
+        내 정보
       </button>
     </div>
 
@@ -839,29 +862,31 @@ HTML_PAGE = r"""<!DOCTYPE html>
   </div>
 
   <!-- 전공·학년 설정 모달 -->
-  <div id="profileModal" class="hidden fixed inset-0 z-40 bg-black/70 flex items-center justify-center p-4">
+  <div id="profileModal" role="dialog" aria-modal="true" aria-labelledby="profileTitle" class="hidden fixed inset-0 z-40 bg-black/70 flex items-center justify-center p-4">
     <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-5 space-y-4">
       <div class="flex justify-between items-center">
-        <h3 class="text-sm font-bold text-white">내 전공 · 학년 설정</h3>
-        <button onclick="closeProfileModal()" class="text-xs text-slate-400">닫기 ✕</button>
+        <h3 id="profileTitle" class="text-sm font-bold text-white">내 정보</h3>
+        <button id="profileClose" onclick="closeProfileModal()" class="text-xs text-slate-400">닫기 ✕</button>
       </div>
+      <p class="text-xs text-slate-400">전공과 학년을 바탕으로 수강 로드맵을 만들어요.</p>
       <div class="space-y-3">
         <div>
-          <label class="block text-xs text-slate-400 mb-1">본전공</label>
+          <label for="pMain" class="block text-xs text-slate-400 mb-1">본전공</label>
           <select id="pMain" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm"></select>
         </div>
         <div>
-          <label class="block text-xs text-slate-400 mb-1">이중(부)전공</label>
+          <label for="pDouble" class="block text-xs text-slate-400 mb-1">이중(부)전공 (선택)</label>
           <select id="pDouble" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm"></select>
         </div>
         <div>
-          <label class="block text-xs text-slate-400 mb-1">현재 학년</label>
+          <label for="pGrade" class="block text-xs text-slate-400 mb-1">현재 학년</label>
           <select id="pGrade" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm">
-            <option>1학년</option><option>2학년</option><option>3학년</option><option>4학년</option>
+            <option value="">학년 선택</option><option>1학년</option><option>2학년</option><option>3학년</option><option>4학년</option>
           </select>
         </div>
       </div>
-      <button onclick="saveProfile()" class="w-full rounded-xl bg-[#12b981] py-2.5 text-sm font-bold text-slate-950">저장</button>
+      <p id="profileError" role="alert" class="hidden text-xs text-red-300"></p>
+      <button id="profileSave" onclick="saveProfile()" class="w-full rounded-xl bg-[#12b981] py-2.5 text-sm font-bold text-slate-950">저장</button>
     </div>
   </div>
 
@@ -940,6 +965,9 @@ async function fetchState() {
   renderSidebar();
   renderCurrentView();
   renderJobBar();
+  if (!STATE.profile_configured && document.getElementById('profileModal').classList.contains('hidden')) {
+    openProfileModal();
+  }
 
   if (STATE.job.running && !POLL_TIMER) {
     POLL_TIMER = setInterval(fetchState, 1500);
@@ -963,8 +991,9 @@ function selectView(viewId) {
 
 function renderSidebar() {
   const p = STATE.profile || {};
-  document.getElementById('profileBadge').textContent =
-    `${p.main_major || ''} ${p.double_major ? '· ' + p.double_major : ''} (${p.current_grade || ''})`;
+  document.getElementById('profileBadge').textContent = STATE.profile_configured
+    ? `${p.main_major} ${p.double_major ? '· ' + p.double_major : ''} (${p.current_grade})`
+    : '내 정보 미입력';
 
   const navGraph = document.getElementById('nav-graph');
   navGraph.className = `w-full flex items-center justify-between rounded-xl px-3 py-2.5 text-sm font-semibold transition ${
@@ -1285,7 +1314,7 @@ function showSkillPopup(d) {
 function renderJobBar() {
   const bar = document.getElementById('liveLogBar');
   const job = STATE.job || {};
-  document.getElementById('sendBtn').disabled = !!job.running;
+  document.getElementById('sendBtn').disabled = !!job.running || !STATE.profile_configured;
 
   if (job.running || job.error) {
     bar.classList.remove('hidden');
@@ -1306,6 +1335,7 @@ function renderJobBar() {
 async function handleSend() {
   const input = document.getElementById('planInput');
   const text = input.value.trim();
+  if (!STATE.profile_configured) { openProfileModal(); return; }
   if (!text || STATE.job.running) return;
   input.value = '';
 
@@ -1348,25 +1378,47 @@ function openProfileModal() {
   const p = STATE.profile || {};
   const mSel = document.getElementById('pMain');
   const dSel = document.getElementById('pDouble');
-  mSel.innerHTML = STATE.departments.map(d => `<option value="${esc(d)}" ${d === p.main_major ? 'selected' : ''}>${esc(d)}</option>`).join('');
+  const configured = STATE.profile_configured;
+  document.getElementById('profileTitle').textContent = configured ? '내 정보 수정' : '내 정보 입력';
+  document.getElementById('profileClose').classList.toggle('hidden', !configured);
+  document.getElementById('profileError').classList.add('hidden');
+  mSel.innerHTML = '<option value="">본전공 선택</option>' + STATE.departments.map(d => `<option value="${esc(d)}" ${d === p.main_major ? 'selected' : ''}>${esc(d)}</option>`).join('');
   dSel.innerHTML = '<option value="">선택 안 함</option>' + STATE.departments.map(d => `<option value="${esc(d)}" ${d === p.double_major ? 'selected' : ''}>${esc(d)}</option>`).join('');
-  document.getElementById('pGrade').value = p.current_grade || '2학년';
+  mSel.value = configured ? (p.main_major || '') : '';
+  dSel.value = configured ? (p.double_major || '') : '';
+  document.getElementById('pGrade').value = configured ? (p.current_grade || '') : '';
   document.getElementById('profileModal').classList.remove('hidden');
+  mSel.focus();
 }
 
-function closeProfileModal() { document.getElementById('profileModal').classList.add('hidden'); }
+function closeProfileModal() {
+  if (STATE.profile_configured) document.getElementById('profileModal').classList.add('hidden');
+}
 
 async function saveProfile() {
-  await fetch('/api/profile', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      main_major: document.getElementById('pMain').value,
-      double_major: document.getElementById('pDouble').value || null,
-      current_grade: document.getElementById('pGrade').value,
-    })
-  });
-  closeProfileModal();
-  await fetchState();
+  const errorBox = document.getElementById('profileError');
+  const button = document.getElementById('profileSave');
+  button.disabled = true;
+  errorBox.classList.add('hidden');
+  try {
+    const res = await fetch('/api/profile', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        main_major: document.getElementById('pMain').value,
+        double_major: document.getElementById('pDouble').value || null,
+        current_grade: document.getElementById('pGrade').value,
+      }),
+    });
+    if (!res.ok) throw new Error((await res.json()).detail || '내 정보를 저장하지 못했습니다.');
+    await fetchState();
+    closeProfileModal();
+    document.getElementById('planInput').focus();
+  } catch (error) {
+    errorBox.textContent = error.message || '내 정보를 저장하지 못했습니다.';
+    errorBox.classList.remove('hidden');
+  } finally {
+    button.disabled = false;
+  }
 }
 
 async function openSyllabus(code) {

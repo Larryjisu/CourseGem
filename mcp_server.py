@@ -292,6 +292,31 @@ def get_course_syllabus(base_code: str) -> dict[str, Any]:
     }
 
 
+@mcp.tool(annotations=READ_ONLY)
+def get_course_syllabuses(base_codes: list[str]) -> dict[str, Any]:
+    """후보 과목의 개요, 주차별 요약 길이 발췌, 수강 비고를 한 번에 조회합니다.
+
+    검색 결과의 base_code를 최대 12개까지 전달하세요.
+    화면에서 확인할 수 있도록 각 과목의 원문 URL도 반환합니다.
+    """
+    codes = list(dict.fromkeys(code.strip() for code in base_codes if code.strip()))
+    if not 1 <= len(codes) <= 12:
+        raise ValueError("과목 코드 1~12개가 필요합니다.")
+    syllabuses = []
+    for code in codes:
+        course = get_course_syllabus(code)
+        if "error" not in course:
+            course.pop("sections", None)
+            course["primary_overview"] = (course.get("primary_overview") or "")[:560]
+            course["primary_weekly"] = [
+                {"week": entry["week"], "content": (entry.get("content") or "")[:160]}
+                for entry in (course.get("primary_weekly") or [])
+                if isinstance(entry, dict) and "week" in entry
+            ]
+        syllabuses.append(course)
+    return {"count": len(syllabuses), "syllabuses": syllabuses}
+
+
 @mcp.tool()
 def export_roadmap_csv(roadmap_items: list[dict[str, Any]], filename: str = "hufs_roadmap.csv") -> dict[str, Any]:
     """
@@ -334,7 +359,7 @@ def curate_career_roadmap(
 [실행 절차]
 1. **직무 역량 분해 (웹서칭 활용):** 웹 검색이 가능하면 희망 진로 전체에 대해 최신 채용 공고와 직무 요건을 한 번에 검색하여 '{career_goal}'에 필요한 핵심 역량을 하드·소프트 합산 기본 3개, 최대 5개로 정의하세요. 다른 업무에 필요하거나 연결할 과목이 달라질 때만 역량을 추가하세요. 하드·소프트의 비율은 실제 업무를 따르세요.
 2. **전체 스킬 일괄 검색:** 학과명을 확인한 뒤, 스킬별 검색어를 하나의 배열로 묶어 `search_courses_by_skills`를 한 번만 호출하세요. 반환되는 타전공 후보도 함께 검토하세요.
-3. **강의계획서 원문 검증:** 최종 추천 후보 8~12개 과목은 반드시 `get_course_syllabus`로 개요·주차별 내용·수강제한 비고를 직접 확인하세요. 강의계획서에 없는 주차나 내용은 절대 지어내지 마세요.
+3. **강의계획서 원문 검증:** 최종 추천 후보 과목 코드를 최대 12개까지 배열에 넣어 `get_course_syllabuses`를 한 번만 호출하고 개요·주차별 발췌·수강 비고를 확인하세요. 강의계획서에 없는 주차나 내용은 절대 지어내지 마세요.
 4. **난도·학년별 로드맵 작성:**
    - **① 스킬-과목 매핑 표** (하드/소프트 스킬별로 어떤 과목이 어떤 주차 내용으로 연결되는지 원문 인용)
    - **② 단계별 수강 로드맵** (입문/기초 1~2학년 → 심화/전공 2~3학년 → 실전/세미나 3~4학년 순, 학생의 현재 학년 '{current_grade}' 기준으로 앞으로 들을 순서 제안)

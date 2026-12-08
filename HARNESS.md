@@ -14,7 +14,7 @@
    - 스킬별 학문 키워드를 각각 작성한 뒤 한 배열에 담아 `search_courses_by_skills`를 한 번 호출한다.
    - 검색 결과의 타전공 후보도 검토한다.
 3. **Syllabus Grounding (원문 검증)**
-   - 최종 선정할 과목(8~12개)은 모두 `get_course_syllabus`를 호출해 `primary_overview`, `primary_weekly`, `combined_notes`를 확인한다.
+   - 후보 과목(8~12개)의 코드를 한 배열에 담아 `get_course_syllabuses`를 한 번만 호출한다. 반환된 개요·주차별 발췌·수강 비고를 바탕으로 근거가 있는 과목을 선정한다.
    - 강의계획서에 없는 주차·주제·선수과목은 절대 추측하지 않는다.
 4. **Roadmap Synthesis (난도·학년별 배열)**
    - `grade`(권장 학년)와 강의계획서 난도를 기준으로 **입문(기초 이론) → 심화(방법론·지역/분야 특화) → 실전(세미나·케이스·법규)** 순으로 배치한다.
