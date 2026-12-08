@@ -74,8 +74,12 @@ def run_codex(prompt, out_file, phase):
     if not executable:
         raise FileNotFoundError("codex")
     prefix = "mcp_servers.hufs-curator"
+    interpreter = Path(sys.executable)
+    console_python = interpreter.with_name("python.exe")
+    if interpreter.name.lower() == "pythonw.exe" and console_python.is_file():
+        interpreter = console_python
     mcp_settings = {
-        f"{prefix}.command": sys.executable,
+        f"{prefix}.command": str(interpreter),
         f"{prefix}.args": [str(BASE_DIR / "mcp_server.py")],
         f"{prefix}.tool_timeout_sec": 360,
         f"{prefix}.env_vars": ["HF_HOME", "HF_HUB_OFFLINE", "OMP_NUM_THREADS", "MKL_NUM_THREADS"],
