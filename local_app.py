@@ -166,6 +166,8 @@ JOB_STATE: dict[str, Any] = {
 
 
 MAX_QUESTIONS = 3
+DEFAULT_SKILL_COUNT = 3
+MAX_SKILL_COUNT = 5
 
 
 def has_indexed_courses(result: dict[str, Any]) -> bool:
@@ -344,7 +346,7 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
 {json.dumps(transcript, ensure_ascii=False)}
 
 [필수 절차]
-1. 전체 진로와 답변을 묶어 실제 담당업무를 한 번에 웹 검색하거나 직무를 분석하라. 특정 사이트를 정해 두거나 스킬마다 다시 웹 검색하지 마라. 학생의 답변에 특화된 하드 스킬 3~4개와 소프트 스킬 2~3개를 도출하라.
+1. 전체 진로와 답변을 묶어 실제 담당업무를 한 번에 웹 검색하거나 직무를 분석하라. 특정 사이트를 정해 두거나 스킬마다 다시 웹 검색하지 마라. 학생의 답변과 실제 담당업무를 바탕으로 하드·소프트를 합쳐 핵심 역량은 기본 {DEFAULT_SKILL_COUNT}개, 최대 {MAX_SKILL_COUNT}개로 도출하라. 다른 업무를 수행하는 데 필요하거나 추천할 과목이 달라질 때만 역량을 추가하라. 유형별 개수를 강제하지 말고 유사한 역량은 합쳐라.
 2. 하드·소프트 스킬의 학문 키워드를 한 배열에 담고 hufs-curator MCP의 `search_courses_by_skills`를 정확히 한 번 호출하라. 검색어는 스킬별로 넣고, 반환된 타전공 후보도 검토하라. 학과명이 불확실한 경우에만 `list_departments`를 호출하라.
 3. 최종 추천할 모든 과목(총 8~12개)은 반드시 `get_course_syllabus`로 개요·주차별 내용·수강제한 비고를 직접 확인하라. 원문에 없는 내용은 절대 지어내지 마라.
 최종 응답으로 아래 형식의 JSON만 출력하라.
@@ -398,6 +400,9 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
                 for skill in (skills if isinstance(skills, list) else [])
                 if isinstance(skill, dict)
             ]
+        skill_count = len(parsed["hard_skills"]) + len(parsed["soft_skills"])
+        if skill_count > MAX_SKILL_COUNT:
+            raise RuntimeError(f"추천 역량이 한도인 {MAX_SKILL_COUNT}개를 초과했습니다. 기존 답변으로 다시 시도할 수 있습니다.")
         if not has_indexed_courses(parsed):
             raise RuntimeError("강의계획서에서 확인할 수 있는 과목을 찾지 못했습니다. 답변은 저장되었으며 과목 검색을 다시 시도할 수 있습니다.")
 
