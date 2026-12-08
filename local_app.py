@@ -14,6 +14,9 @@ import webbrowser
 from pathlib import Path
 from typing import Any
 
+from plan_codex import run_plan_turn
+from siwc import ChatGPTConnection
+
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
@@ -38,6 +41,8 @@ app = FastAPI(title="HUFS 전공 큐레이터 로컬 앱")
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 app.mount("/assets", StaticFiles(directory=BASE_DIR / "assets"), name="assets")
 STORE_LOCK = threading.RLock()
+CHATGPT = ChatGPTConnection(EXPORT_DIR)
+app.include_router(CHATGPT.router)
 
 
 @app.middleware("http")
@@ -69,6 +74,18 @@ def run_codex(prompt, out_file, phase):
     if not executable:
         raise FileNotFoundError("codex")
     prefix = "mcp_servers.hufs-curator"
+    token = CHATGPT.access_token()
+    if token:
+        reply = run_plan_turn(executable, BASE_DIR, {
+            f"{prefix}.command": sys.executable,
+            f"{prefix}.args": [str(BASE_DIR / "mcp_server.py")],
+            f"{prefix}.tool_timeout_sec": 360,
+            "web_search": "live",
+            "shell_environment_policy.exclude": ["ACCESS_TOKEN"],
+        }, token, prompt, 900 if phase == "matching" else 180, JOB_STATE["logs"])
+        out_file.write_text(reply, encoding="utf-8")
+        return
+
     command = [
         executable, "exec", "--skip-git-repo-check", "--sandbox", "read-only",
         "--model", os.getenv("HUFS_CODEX_MODEL", "gpt-5.6-luna"),
@@ -697,7 +714,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <h1 id="viewTitle" class="text-sm font-bold text-white">[Graph]</h1>
         <span id="viewSub" class="text-xs text-slate-400 hidden sm:inline"></span>
       </div>
-      <div id="headerActions" class="flex items-center gap-2"></div>
+      <div class="flex items-center gap-2">
+        <button id="chatgptConnect" type="button" onclick="connectChatGPT()" class="rounded-lg border border-slate-700 px-3 py-1 text-xs text-slate-100">Continue with ChatGPT</button>
+        <div id="headerActions" class="flex items-center gap-2"></div>
+      </div>
     </header>
 
     <!-- 중앙 콘텐츠 (Graph 또는 Mine 뷰) -->
@@ -815,6 +835,39 @@ let STATE = { departments: [], profile: {}, mines: [], job: {} };
 let CURRENT_VIEW = 'graph'; // 'graph' or mine_id
 let MINE_DISPLAY_MODE = 'skills'; // 'skills' (2열) or 'roadmap' (단계별)
 let POLL_TIMER = null;
+
+async function refreshChatGPT() {
+  try {
+    const response = await fetch('/api/chatgpt');
+    if (!response.ok) return;
+    const status = await response.json();
+    const button = document.getElementById('chatgptConnect');
+    button.textContent = status.connected ? 'ChatGPT 연결됨' : 'Continue with ChatGPT';
+    button.title = status.error || '';
+  } catch {}
+}
+
+async function connectChatGPT() {
+  try {
+    const response = await fetch('/api/chatgpt/connect', { method: 'POST' });
+    if (!response.ok) throw new Error((await response.json()).detail);
+    const button = document.getElementById('chatgptConnect');
+    button.textContent = '브라우저에서 승인 중';
+    const watch = setInterval(async () => {
+      await refreshChatGPT();
+      const status = await fetch('/api/chatgpt').then(response => response.json()).catch(() => ({}));
+      if (status.connected || status.error) {
+        clearInterval(watch);
+        if (status.error) alert(status.error);
+      }
+    }, 3000);
+    setTimeout(() => clearInterval(watch), 600000);
+  } catch (error) {
+    alert(error.message || 'ChatGPT 연결을 시작하지 못했습니다.');
+  }
+}
+
+refreshChatGPT();
 
 async function fetchState() {
   const res = await fetch('/api/state');
@@ -1344,7 +1397,7 @@ if __name__ == "__main__":
 
     threading.Thread(target=_open_app, daemon=True).start()
     try:
-        uvicorn.run(app, host="127.0.0.1", port=port, log_config=None)
+        uvicorn.run(app, host="127.0.0.1", port=port, log_config=None, access_log=False)
     except Exception as exc:
         log_file.write_text(f"{type(exc).__name__}: {exc}\n", encoding="utf-8")
         raise

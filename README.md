@@ -12,3 +12,10 @@
 앱은 루프백 주소에 바인딩됩니다. 사용 기록은 `exports/mines.json`에 보관됩니다. 진로 추천을 요청하면 입력과 필요한 과목 정보가 응답 생성을 위해 OpenAI에 전달됩니다.
 
 강의계획서, 생성된 인덱스, 사용자 기록은 저장소에 포함하지 않습니다. 앱 소스는 MIT 라이선스를 사용합니다. 번들된 프런트엔드 라이브러리의 라이선스는 `assets/`에 포함되어 있습니다.
+
+
+## ChatGPT 플랜 연결
+
+앱 상단의 **Continue with ChatGPT**를 누른 뒤 시스템 브라우저에서 HUFS Curator 등록과 ChatGPT 플랜 사용을 승인합니다. 연결 후 추천을 한 번 실행하고 ChatGPT **설정 → 사용량 → 연결된 앱 한도**에서 HUFS Curator를 확인합니다. 연결 전에는 기존 Codex CLI 로그인을 사용합니다. 플랜 모델은 기본값이 계정에 없을 때 `HUFS_CHATGPT_PLAN_MODEL`로 지정할 수 있습니다.
+
+토큰은 현재 Windows 사용자 계정의 DPAPI로 보호하여 `exports/chatgpt.dpapi`에 저장합니다. ChatGPT의 연결된 앱 설정에서 동의를 철회할 수 있습니다. 자세한 내용은 [OpenAI의 등록 문서](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)를 참고하세요.
