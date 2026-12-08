@@ -6,7 +6,7 @@
 
 1. Python 3.11 이상, Edge 또는 Chrome과 로그인된 Codex CLI를 준비합니다.
 2. 본인이 사용할 권한이 있는 기존 로컬 과목 인덱스에서 `courses_clean.json`, `bm25_tokens.pkl`, `embeddings.npy`를 가져와 이 폴더의 `data/index/`에 둡니다. 신뢰할 수 있는 원본 인덱스만 사용하세요.
-3. `HUFS_Curator.cmd`를 더블클릭합니다. 최초 실행 시 Python 의존성을 설치합니다.
+3. Windows ZIP을 받은 경우 `HUFS_Curator.exe`를 더블클릭합니다. 저장소 소스로 실행할 경우 `HUFS_Curator.cmd`를 사용할 수 있습니다. 최초 실행 시 Python 의존성을 설치합니다.
 4. Ask에서 진로를 입력합니다. 한 번에 한 질문에 답하면 이전 답변을 반영한 다음 질문이 나옵니다. 세 번째 답변 뒤 하드·소프트 스킬과 단계별 로드맵을 확인합니다.
 
 앱은 루프백 주소에 바인딩됩니다. 사용 기록은 `exports/mines.json`에 보관됩니다. 진로 추천을 요청하면 입력과 필요한 과목 정보가 응답 생성을 위해 OpenAI에 전달됩니다.
@@ -19,3 +19,10 @@
 앱 상단의 **Continue with ChatGPT**를 누른 뒤 시스템 브라우저에서 HUFS Curator 등록과 ChatGPT 플랜 사용을 승인합니다. 연결 후 추천을 한 번 실행하고 ChatGPT **설정 → 사용량 → 연결된 앱 한도**에서 HUFS Curator를 확인합니다. 연결 전에는 기존 Codex CLI 로그인을 사용합니다. 플랜 모델은 기본값이 계정에 없을 때 `HUFS_CHATGPT_PLAN_MODEL`로 지정할 수 있습니다.
 
 토큰은 현재 Windows 사용자 계정의 DPAPI로 보호하여 `exports/chatgpt.dpapi`에 저장합니다. ChatGPT의 연결된 앱 설정에서 동의를 철회할 수 있습니다. 자세한 내용은 [OpenAI의 등록 문서](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)를 참고하세요.
+
+
+## EXE 실행 파일 빌드 및 업데이트
+
+Windows PowerShell에서 `powershell -ExecutionPolicy Bypass -File .\launcher\build.ps1`을 실행하면 폴더 루트에 `HUFS_Curator.exe`가 생성됩니다. EXE와 같은 폴더에 Python 앱, 초기 설치용 CMD 및 로컬 인덱스를 둡니다.
+
+앱은 실행할 때 압축 파일에 들어 있는 소스를 사용합니다. GitHub의 변경 사항을 자동으로 내려받지 않습니다. 업데이트한 패키지를 같은 폴더에 풀면 기존 `exports/`의 기록과 ChatGPT 연결을 이어 사용할 수 있습니다. 업데이트에 새 의존성이 추가됐다면 `.venv/hufs-ready`를 지운 뒤 다시 실행해 설치를 진행합니다.
