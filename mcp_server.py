@@ -1,0 +1,294 @@
+from contextlib import redirect_stdout
+import csv
+import json
+import os
+import pickle
+import sys
+from pathlib import Path
+from typing import Any
+
+# MCP stdio 통신 보호: HuggingFace/Tokenizer 로그가 stdout으로 새는 것 방지
+os.environ["TOKENIZERS_PARALLELISM"] = "false"
+os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
+
+import numpy as np
+from kiwipiepy import Kiwi
+from mcp.server.fastmcp import FastMCP
+from rank_bm25 import BM25Okapi
+
+BASE_DIR = Path(__file__).resolve().parent
+INDEX_DIR = BASE_DIR / "data" / "index"
+EXPORT_DIR = BASE_DIR / "exports"
+EMBED_MODEL_NAME = "intfloat/multilingual-e5-small"
+
+# 서울캠퍼스 학부-전공 정규화 그룹
+DEPT_EQUIV_GROUPS: list[set[str]] = [
+    {"Language & Diplomacy학부", "Language & Diplomacy전공"},
+    {"Language & Trade학부", "Language & Trade전공"},
+    {"경제학부", "경제학전공"},
+    {"국제학부", "국제학전공"},
+    {"융합일본지역학부", "융합일본지역전공"},
+    {"일본언어문화학부", "일본언어문화전공"},
+    {"중국언어문화학부", "중국언어문화전공"},
+    {"중국외교통상학부", "중국외교통상전공"},
+    {"미디어커뮤니케이션학부", "광고·PR·브랜딩전공", "방송·영상·뉴미디어전공", "언론·정보전공"},
+    {"프랑스어학부", "프랑스응용어문학전공", "FATI전공", "프랑스·EU전공"},
+    {"KFL학부", "외국어로서의한국어교육전공", "외국어로서의한국어통번역전공"},
+]
+
+
+def is_same_major(selected_dept: str | None, course_dept: str) -> bool:
+    if not selected_dept:
+        return False
+    if selected_dept == course_dept:
+        return True
+    return any(selected_dept in g and course_dept in g for g in DEPT_EQUIV_GROUPS)
+
+
+class LocalCourseIndex:
+    """최초 도구 호출 시 한 번만 인덱스와 E5-small 모델을 메모리에 로드."""
+
+    def __init__(self, index_dir: Path = INDEX_DIR):
+        with open(index_dir / "courses_clean.json", "r", encoding="utf-8") as f:
+            meta = json.load(f)
+        self.courses: list[dict[str, Any]] = meta["courses"]
+        self.departments: list[str] = meta["departments"]
+        self.course_by_code: dict[str, dict[str, Any]] = {
+            c["base_code"]: c for c in self.courses
+        }
+        with open(index_dir / "bm25_tokens.pkl", "rb") as f:
+            self.bm25 = BM25Okapi(pickle.load(f))
+        self.embeddings: np.ndarray = np.load(index_dir / "embeddings.npy")
+        self.kiwi = Kiwi()
+        with redirect_stdout(sys.stderr):
+            from sentence_transformers import SentenceTransformer
+            self.embed_model = SentenceTransformer(EMBED_MODEL_NAME)
+        print(f"[HUFS-MCP] Loaded {len(self.courses)} courses.", file=sys.stderr)
+
+    def _tokenize(self, text: str) -> list[str]:
+        return [
+            t.form.lower()
+            for t in self.kiwi.tokenize(text)
+            if t.tag.startswith(("NN", "SL", "SH", "VV", "VA")) and len(t.form) >= 2
+        ]
+
+    def search(
+        self,
+        skill_query: str,
+        main_major: str,
+        double_major: str | None = None,
+        grade_filter: str | None = None,
+        tier_filter: str | None = None,
+        include_ge: bool = False,
+        top_k: int = 8,
+    ) -> list[dict[str, Any]]:
+        with redirect_stdout(sys.stderr):
+            q_vec = self.embed_model.encode(
+            [f"query: {skill_query}"],
+            normalize_embeddings=True,
+            show_progress_bar=False,
+        )[0]
+        dense_scores = self.embeddings @ q_vec
+        q_tokens = self._tokenize(skill_query)
+        bm25_scores = self.bm25.get_scores(q_tokens) if q_tokens else np.zeros(len(self.courses))
+
+        valid_indices = []
+        for i, c in enumerate(self.courses):
+            if not c.get("is_active", True):
+                continue
+            if not include_ge and c.get("group_type", 0) != 0:
+                continue
+            if grade_filter and str(c.get("grade", "")).strip() != str(grade_filter).strip():
+                continue
+
+            dept = c["department"]
+            if is_same_major(main_major, dept):
+                tier = "본전공"
+            elif double_major and is_same_major(double_major, dept):
+                tier = "이중(부)전공"
+            else:
+                tier = "타전공"
+
+            if tier_filter and tier != tier_filter:
+                continue
+            valid_indices.append((i, tier))
+
+        if not valid_indices:
+            return []
+
+        idx_only = [i for i, _ in valid_indices]
+        dense_rank = {
+            idx: r for r, idx in enumerate(
+                sorted(idx_only, key=lambda i: dense_scores[i], reverse=True), start=1
+            )
+        }
+        bm25_rank = {
+            idx: r for r, idx in enumerate(
+                sorted((i for i in idx_only if bm25_scores[i] > 0), key=lambda i: bm25_scores[i], reverse=True), start=1
+            )
+        }
+
+        scored = []
+        for idx, tier in valid_indices:
+            c = self.courses[idx]
+            rrf = (1.0 / (60 + dense_rank[idx])) + (1.0 / (60 + bm25_rank[idx]) if idx in bm25_rank else 0.0)
+            # 전공 우선 + 개요 누락 과목 감점
+            if c.get("group_type", 0) == 0:
+                rrf *= 1.15
+            if not (c.get("primary_overview") or "").strip():
+                rrf *= 0.65
+            scored.append((idx, tier, rrf, float(dense_scores[idx]), float(bm25_scores[idx])))
+
+        scored.sort(key=lambda x: x[2], reverse=True)
+
+        results = []
+        for idx, tier, rrf, d_score, b_score in scored[:top_k]:
+            c = self.courses[idx]
+            ov = (c.get("primary_overview") or "").replace("\n", " ").strip()
+            results.append({
+                "base_code": c["base_code"],
+                "course_name": c["course_name"],
+                "tier": tier,
+                "department": c["department"],
+                "category": c["category"],
+                "grade": c.get("grade", ""),
+                "credit": c.get("credit", 0),
+                "combined_notes": c.get("combined_notes", ""),
+                "overview_snippet": ov[:240] + ("..." if len(ov) > 240 else ""),
+                "has_meaningful_weekly": c.get("has_meaningful_weekly", False),
+                "scores": {"rrf": round(rrf, 5), "semantic": round(d_score, 4), "bm25": round(b_score, 3)},
+            })
+        return results
+
+
+_INDEX: LocalCourseIndex | None = None
+
+
+def get_index() -> LocalCourseIndex:
+    global _INDEX
+    if _INDEX is None:
+        _INDEX = LocalCourseIndex(INDEX_DIR)
+    return _INDEX
+
+
+mcp = FastMCP("hufs-major-curator")
+
+
+@mcp.tool()
+def list_departments() -> dict[str, Any]:
+    """한국외대 서울캠퍼스 공식 개설 학과/전공 목록(69개)을 반환합니다. 검색 전 정확한 학과명 확인에 사용하세요."""
+    idx = get_index()
+    return {"count": len(idx.departments), "departments": idx.departments}
+
+
+@mcp.tool()
+def search_courses_by_skill(
+    skill_query: str,
+    main_major: str,
+    double_major: str | None = None,
+    grade_filter: str | None = None,
+    tier_filter: str | None = None,
+    include_ge: bool = False,
+    top_k: int = 8,
+) -> dict[str, Any]:
+    """
+    특정 하드 스킬 또는 소프트 스킬 키워드로 한국외대 2026-2 서울캠퍼스 과목을 하이브리드 검색합니다.
+    - skill_query: 구체적인 학문/역량 키워드 (예: "국제무역법 CISG 계약", "동아시아 거시경제 일본 물가 금리")
+    - main_major: 학생 본전공 공식 학과명 (예: "국제통상학과")
+    - double_major: 이중/부전공 공식 학과명 (없으면 None)
+    - grade_filter: 특정 권장 학년 필터 ("1", "2", "3", "4" 중 선택, 전체는 None)
+    - tier_filter: "본전공", "이중(부)전공", "타전공" 중 특정 영역만 검색할 때 사용
+    """
+    idx = get_index()
+    results = idx.search(
+        skill_query=skill_query,
+        main_major=main_major,
+        double_major=double_major,
+        grade_filter=grade_filter,
+        tier_filter=tier_filter,
+        include_ge=include_ge,
+        top_k=min(max(top_k, 1), 15),
+    )
+    return {"query": skill_query, "count": len(results), "courses": results}
+
+
+@mcp.tool()
+def get_course_syllabus(base_code: str) -> dict[str, Any]:
+    """
+    과목 코드(base_code)의 공식 강의계획서 원문 전체(개요, 주차별 내용, 개설 분반, 수강제한 비고, 원문 URL)를 조회합니다.
+    최종 로드맵에 포함할 과목은 반드시 이 도구로 원문과 난이도/선수조건을 검증하세요.
+    """
+    idx = get_index()
+    c = idx.course_by_code.get(base_code)
+    if not c:
+        return {"error": f"과목 코드 '{base_code}'를 찾을 수 없습니다."}
+    if not c.get("is_active", True):
+        return {"error": f"과목 '{c['course_name']}'({base_code})은 현재 노출 제외 상태입니다."}
+    return {
+        "base_code": c["base_code"],
+        "course_name": c["course_name"],
+        "department": c["department"],
+        "category": c["category"],
+        "grade": c.get("grade", ""),
+        "credit": c.get("credit", 0),
+        "combined_notes": c.get("combined_notes", ""),
+        "primary_overview": c.get("primary_overview", ""),
+        "primary_weekly": c.get("primary_weekly", []),
+        "sections": c.get("sections", []),
+        "primary_url": c.get("primary_url", ""),
+    }
+
+
+@mcp.tool()
+def export_roadmap_csv(roadmap_items: list[dict[str, Any]], filename: str = "hufs_roadmap.csv") -> dict[str, Any]:
+    """
+    최종 선정한 학년별 수강 로드맵 과목 목록을 로컬 CSV 파일로 저장합니다.
+    각 항목은 stage(입문/심화/실전), skill_category, skill_name, tier, base_code, course_name, department, grade, credit, rationale 키를 포함하세요.
+    """
+    EXPORT_DIR.mkdir(parents=True, exist_ok=True)
+    safe_name = Path(filename).name
+    if not safe_name.endswith(".csv"):
+        safe_name += ".csv"
+    out_path = EXPORT_DIR / safe_name
+
+    fields = ["stage", "skill_category", "skill_name", "tier", "base_code", "course_name", "department", "grade", "credit", "rationale"]
+    with open(out_path, "w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        for item in roadmap_items:
+            writer.writerow(item)
+
+    return {"status": "saved", "path": str(out_path), "row_count": len(roadmap_items)}
+
+
+@mcp.prompt()
+def curate_career_roadmap(
+    main_major: str,
+    career_goal: str,
+    double_major: str = "",
+    current_grade: str = "2학년",
+) -> str:
+    """한국외대 서울캠퍼스 진로 기반 하드·소프트 스킬 분해 및 학년별 수강 로드맵 설계 워크플로우."""
+    return f"""
+당신은 한국외대 서울캠퍼스 '전공 큐레이터 에이전트'입니다.
+아래 학생 정보를 바탕으로 4단계 워크플로우를 반드시 순서대로 실행해 수강 로드맵을 설계하세요.
+
+- 본전공: {main_major}
+- 이중(부)전공: {double_major or "없음"}
+- 현재 학년: {current_grade}
+- 희망 진로: {career_goal}
+
+[실행 절차]
+1. **직무 역량 분해 (웹서칭 활용):** 웹 검색이 가능하면 최신 채용 공고/직무 요건을 조사하여 '{career_goal}'에 필요한 핵심 **하드 스킬(3~4개)**과 **소프트 스킬(2~3개)**을 정의하세요.
+2. **스킬별 다중 검색:** 먼저 `list_departments`로 공식 학과명을 확인한 뒤, 도출한 각 스킬마다 구체적인 학문 키워드로 `search_courses_by_skill`을 개별 호출하세요. 본전공·이중전공뿐 아니라 `tier_filter="타전공"` 호출을 최소 1회 포함해 타과 숨은 과목을 발굴하세요.
+3. **강의계획서 원문 검증:** 최종 추천 후보 8~12개 과목은 반드시 `get_course_syllabus`로 개요·주차별 내용·수강제한 비고를 직접 확인하세요. 강의계획서에 없는 주차나 내용은 절대 지어내지 마세요.
+4. **난도·학년별 로드맵 작성:**
+   - **① 스킬-과목 매핑 표** (하드/소프트 스킬별로 어떤 과목이 어떤 주차 내용으로 연결되는지 원문 인용)
+   - **② 단계별 수강 로드맵** (입문/기초 1~2학년 → 심화/전공 2~3학년 → 실전/세미나 3~4학년 순, 학생의 현재 학년 '{current_grade}' 기준으로 앞으로 들을 순서 제안)
+   - **③ 수강신청 주의사항** (타과생 제한, 1전공자 전용, 원어강의 여부 등 `combined_notes` 원문 기반 안내)
+   - 마지막에 사용자가 원하면 `export_roadmap_csv`로 CSV 저장을 제안하세요.
+""".strip()
+
+
+if __name__ == "__main__":
+    mcp.run()

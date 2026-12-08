@@ -1,0 +1,1350 @@
+import csv
+from functools import wraps
+import os
+import shutil
+import sys
+import io
+import json
+import re
+import subprocess
+import threading
+import time
+import uuid
+import webbrowser
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException
+from fastapi.staticfiles import StaticFiles
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi import Request
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from pydantic import BaseModel
+
+BASE_DIR = Path(__file__).resolve().parent
+INDEX_FILE = BASE_DIR / "data" / "index" / "courses_clean.json"
+EXPORT_DIR = BASE_DIR / "exports"
+MINES_FILE = EXPORT_DIR / "mines.json"
+
+EXPORT_DIR.mkdir(parents=True, exist_ok=True)
+
+with open(INDEX_FILE, "r", encoding="utf-8") as f:
+    META = json.load(f)
+
+DEPARTMENTS: list[str] = META.get("departments", [])
+COURSE_BY_CODE: dict[str, dict[str, Any]] = {c["base_code"]: c for c in META.get("courses", [])}
+
+app = FastAPI(title="HUFS 전공 큐레이터 로컬 앱")
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
+app.mount("/assets", StaticFiles(directory=BASE_DIR / "assets"), name="assets")
+STORE_LOCK = threading.RLock()
+
+
+@app.middleware("http")
+async def protect_local_requests(request: Request, call_next):
+    origin = request.headers.get("origin")
+    if request.method not in {"GET", "HEAD", "OPTIONS"} and origin and origin != str(request.base_url).rstrip("/"):
+        return JSONResponse({"detail": "로컬 앱 화면에서 요청해 주세요."}, status_code=403)
+    return await call_next(request)
+
+
+
+def serialized(handler):
+    @wraps(handler)
+    def wrapped(*args, **kwargs):
+        with STORE_LOCK:
+            return handler(*args, **kwargs)
+    return wrapped
+
+
+def run_codex(prompt, out_file, phase):
+    executable = os.getenv("HUFS_CODEX")
+    if not executable and os.name == "nt":
+        npm_bin = Path(os.getenv("APPDATA", "")) / "npm" / "node_modules" / "@openai" / "codex" / "node_modules" / "@openai"
+        executable = next(
+            (str(path) for path in npm_bin.glob("codex-win32-*/vendor/*/bin/codex.exe")),
+            shutil.which("codex.exe"),
+        )
+    executable = executable or shutil.which("codex")
+    if not executable:
+        raise FileNotFoundError("codex")
+    prefix = "mcp_servers.hufs-curator"
+    command = [
+        executable, "exec", "--skip-git-repo-check", "--sandbox", "read-only",
+        "--model", os.getenv("HUFS_CODEX_MODEL", "gpt-5.6-luna"),
+        "-c", f"{prefix}.command={json.dumps(sys.executable)}",
+        "-c", f"{prefix}.args={json.dumps([str(BASE_DIR / 'mcp_server.py')])}",
+        "-c", f"{prefix}.tool_timeout_sec=360",
+        "-c", 'web_search="live"',
+        "--output-last-message", str(out_file), "-",
+    ]
+    env = os.environ.copy()
+    env.setdefault("PYTHONUTF8", "1")
+    env.setdefault("PYTHONIOENCODING", "utf-8")
+    timeout_sec = 900 if phase == "matching" else 180
+
+    proc = subprocess.Popen(
+        command,
+        cwd=BASE_DIR,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+        env=env,
+    )
+    assert proc.stdin is not None and proc.stdout is not None
+    try:
+        proc.stdin.write(prompt)
+        proc.stdin.close()
+    except OSError:
+        pass
+
+    output_lines: list[str] = []
+
+    def _stream_reader():
+        for raw_line in proc.stdout:
+            clean = raw_line.rstrip()
+            if clean:
+                output_lines.append(clean)
+                JOB_STATE["logs"].append(clean)
+                if len(JOB_STATE["logs"]) > 160:
+                    JOB_STATE["logs"] = JOB_STATE["logs"][-160:]
+
+    reader = threading.Thread(target=_stream_reader, daemon=True)
+    reader.start()
+
+    try:
+        rc = proc.wait(timeout=timeout_sec)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        reader.join(timeout=2)
+        raise RuntimeError(f"Codex 응답 시간이 {timeout_sec}초를 초과해 중단되었습니다.")
+
+    reader.join(timeout=2)
+    if rc:
+        last = next((line.strip() for line in reversed(output_lines) if line.strip()), "")
+        raise RuntimeError(f"Codex 실행 실패 ({rc}). {last[:300]}")
+
+
+JOB_STATE: dict[str, Any] = {
+    "running": False,
+    "mine_id": None,
+    "phase": None,  # clarifying | matching
+    "logs": [],
+    "error": None,
+    "started_at": None,
+}
+
+
+def load_store() -> dict[str, Any]:
+    if not MINES_FILE.exists():
+        default = {
+            "profile": {
+                "main_major": "국제통상학과",
+                "double_major": "경영학전공",
+                "current_grade": "2학년",
+            },
+            "mines": [],
+        }
+        save_store(default)
+        return default
+    with open(MINES_FILE, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def save_store(data: dict[str, Any]) -> None:
+    tmp = MINES_FILE.with_suffix(".json.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    tmp.replace(MINES_FILE)
+
+
+def extract_json_from_file_or_text(path: Path, logs: list[str]) -> dict[str, Any] | None:
+    if path.exists():
+        try:
+            raw = path.read_text(encoding="utf-8").strip()
+            raw = re.sub(r"^```json\s*|\s*```$", "", raw, flags=re.MULTILINE).strip()
+            return json.loads(raw)
+        except Exception:
+            pass
+    joined = "\n".join(logs)
+    matches = re.findall(r"\{[\s\S]*\}", joined)
+    for m in reversed(matches):
+        try:
+            return json.loads(m)
+        except Exception:
+            continue
+    return None
+
+
+def _run_codex_phase1(mine_id: str, user_text: str, profile: dict[str, Any]) -> None:
+    out_file = EXPORT_DIR / f"tmp_p1_{mine_id}.json"
+    out_file.unlink(missing_ok=True)
+
+    JOB_STATE.update({
+        "running": True,
+        "mine_id": mine_id,
+        "phase": "clarifying",
+        "logs": [f"[1단계] '{user_text}'에 대한 진로 구체화 질문(1Q~3Q)을 생성 중..."],
+        "error": None,
+    })
+
+    prompt = f"""
+너는 한국외대 서울캠퍼스 전공 큐레이터 에이전트다.
+학생 정보: 본전공 {profile['main_major']}, 이중(부)전공 {profile.get('double_major') or '없음'}, 현재 {profile['current_grade']}.
+학생이 방금 입력한 계획: "{user_text}"
+
+[임무]
+아직 과목을 추천하지 말고, 학생의 모호한 진로를 구체화하기 위한 핵심 질문 최대 3개(1Q, 2Q, 3Q)만 설계하라.
+(예: 관심 국가/권역, 세부 직무 성격, 선호하는 업무 방식 등)
+최종 응답으로 아래 형식의 JSON만 출력하라.
+
+{{
+  "career_label": "짧은 진로명 (예: 국제통상전문가)",
+  "intro": "짧은 안내 문장 1줄",
+  "questions": [
+    "1Q. 구체화 질문 1 (선택지 예시 포함)",
+    "2Q. 구체화 질문 2",
+    "3Q. 구체화 질문 3"
+  ]
+}}
+""".strip()
+
+    try:
+        run_codex(prompt, out_file, JOB_STATE['phase'])
+
+        parsed = extract_json_from_file_or_text(out_file, JOB_STATE["logs"])
+        if not parsed or not parsed.get("questions"):
+            raise RuntimeError("1Q~3Q JSON 결과를 생성하지 못했습니다.")
+
+        with STORE_LOCK:
+            store = load_store()
+            for m in store["mines"]:
+                if m["id"] == mine_id:
+                    m["career_goal"] = parsed.get("career_label") or m["career_goal"]
+                    m["phase"] = "waiting_answers"
+                    m["questions"] = parsed["questions"][:3]
+                    m["messages"].append({
+                        "role": "agent",
+                        "type": "questions",
+                        "intro": parsed.get("intro", "질문을 통해 모호한 진로를 좁혀볼게요."),
+                        "questions": parsed["questions"][:3],
+                    })
+                    break
+            save_store(store)
+        JOB_STATE["logs"].append("[완료] 1Q~3Q 질문 생성 완료.")
+    except FileNotFoundError:
+        JOB_STATE["error"] = "'codex' 명령어를 찾을 수 없습니다. Codex CLI 설치 및 로그인을 확인하세요."
+    except Exception as e:
+        JOB_STATE["error"] = str(e)
+    finally:
+        out_file.unlink(missing_ok=True)
+        with STORE_LOCK:
+            if JOB_STATE["error"]:
+                store = load_store()
+                for mine in store["mines"]:
+                    if mine["id"] == mine_id:
+                        mine["phase"] = "failed"
+                        save_store(store)
+                        break
+            JOB_STATE["running"] = False
+
+
+def _run_codex_phase2(mine_id: str, answers: str, profile: dict[str, Any]) -> None:
+    out_file = EXPORT_DIR / f"tmp_p2_{mine_id}.json"
+    out_file.unlink(missing_ok=True)
+
+    store = load_store()
+    mine = next((m for m in store["mines"] if m["id"] == mine_id), None)
+    if not mine:
+        JOB_STATE["running"] = False
+        return
+
+    JOB_STATE.update({
+        "running": True,
+        "mine_id": mine_id,
+        "phase": "matching",
+        "logs": [f"[2단계] 답변 바탕으로 웹서칭 · 스킬 분해 · MCP 강의계획서 원문 검증 중..."],
+        "error": None,
+    })
+
+    q_text = "\n".join(mine.get("questions", []))
+    prompt = f"""
+너는 한국외대 서울캠퍼스 전공 큐레이터 에이전트다. 다음 하네스 규칙을 따르라.
+{(BASE_DIR / 'HARNESS.md').read_text(encoding='utf-8')}
+- 본전공: {profile['main_major']}
+- 이중(부)전공: {profile.get('double_major') or '없음'}
+- 현재 학년: {profile['current_grade']}
+- 초기 희망 진로: {mine['career_goal']}
+- 질문(1Q~3Q):
+{q_text}
+- 학생 답변:
+{answers}
+
+[필수 절차]
+1. 웹 검색 또는 직무 분석으로 학생 답변에 특화된 핵심 하드 스킬 3~4개, 소프트 스킬 2~3개를 도출하라.
+2. hufs-curator MCP의 `list_departments`로 공식 학과명을 확인하고, 각 스킬마다 `search_courses_by_skill`을 개별 호출하라 (`tier_filter="타전공"` 최소 1회 포함).
+3. 최종 추천할 모든 과목(총 8~12개)은 반드시 `get_course_syllabus`로 개요·주차별 내용·수강제한 비고를 직접 확인하라. 원문에 없는 내용은 절대 지어내지 마라.
+최종 응답으로 아래 형식의 JSON만 출력하라.
+
+{{
+  "summary": "1Q~3Q 답변을 바탕으로 도출한 수강 전략 2~3문장",
+  "hard_skills": [
+    {{
+      "name": "스킬명 (예: 국제통상법·계약)",
+      "description": "이 스킬이 필요한 이유 1문장",
+      "courses": [
+        {{
+          "base_code": "과목코드",
+          "course_name": "과목명",
+          "tier": "본전공|이중(부)전공|타전공",
+          "department": "개설학과",
+          "grade": "2",
+          "credit": 3,
+          "stage": "입문|심화|실전",
+          "rationale": "강의계획서 원문 기반 추천 이유 1~2문장",
+          "caution": "수강제한 비고 (없으면 빈 문자열)"
+        }}
+      ]
+    }}
+  ],
+  "soft_skills": [
+    {{
+      "name": "스킬명 (예: 협상·설득 커뮤니케이션)",
+      "description": "설명 1문장",
+      "courses": [ ...동일 구조... ]
+    }}
+  ]
+}}
+""".strip()
+
+    try:
+        run_codex(prompt, out_file, JOB_STATE['phase'])
+
+        parsed = extract_json_from_file_or_text(out_file, JOB_STATE["logs"])
+        if not parsed or (not parsed.get("hard_skills") and not parsed.get("soft_skills")):
+            raise RuntimeError("스킬·과목 매칭 JSON 결과를 생성하지 못했습니다.")
+
+        with STORE_LOCK:
+            store = load_store()
+            for m in store["mines"]:
+                if m["id"] == mine_id:
+                    m["phase"] = "completed"
+                    m["summary"] = parsed.get("summary", "")
+                    m["hard_skills"] = parsed.get("hard_skills", [])
+                    m["soft_skills"] = parsed.get("soft_skills", [])
+                    m["messages"].append({
+                        "role": "agent",
+                        "type": "result",
+                        "summary": m["summary"],
+                    })
+                    break
+            save_store(store)
+        JOB_STATE["logs"].append("[완료] 하드/소프트 스킬 과목 매칭 및 그래프 반영 완료.")
+    except FileNotFoundError:
+        JOB_STATE["error"] = "'codex' 명령어를 찾을 수 없습니다."
+    except Exception as e:
+        JOB_STATE["error"] = str(e)
+    finally:
+        out_file.unlink(missing_ok=True)
+        with STORE_LOCK:
+            if JOB_STATE["error"]:
+                store = load_store()
+                for mine in store["mines"]:
+                    if mine["id"] == mine_id:
+                        mine["phase"] = "waiting_answers"
+                        save_store(store)
+                        break
+            JOB_STATE["running"] = False
+
+
+# --- API Models ---
+class ProfileUpdate(BaseModel):
+    main_major: str
+    double_major: str | None = None
+    current_grade: str = "2학년"
+
+
+class NewMineRequest(BaseModel):
+    prompt: str
+
+
+class AnswerRequest(BaseModel):
+    answers: str
+
+
+# --- API Routes ---
+@app.get("/api/state")
+@serialized
+def get_state():
+    store = load_store()
+    return {
+        "departments": DEPARTMENTS,
+        "profile": store["profile"],
+        "mines": store["mines"],
+        "job": {
+            "running": JOB_STATE["running"],
+            "mine_id": JOB_STATE["mine_id"],
+            "phase": JOB_STATE["phase"],
+            "logs": JOB_STATE["logs"][-35:],
+            "error": JOB_STATE["error"],
+            "elapsed_sec": round(time.time() - JOB_STATE["started_at"], 1) if JOB_STATE["running"] and JOB_STATE["started_at"] else None,
+        },
+    }
+
+
+@app.post("/api/profile")
+@serialized
+def update_profile(req: ProfileUpdate):
+    store = load_store()
+    store["profile"] = req.model_dump()
+    save_store(store)
+    return {"status": "ok", "profile": store["profile"]}
+
+
+@app.post("/api/mines")
+@serialized
+def create_mine(req: NewMineRequest):
+    if JOB_STATE["running"]:
+        raise HTTPException(status_code=409, detail="현재 Codex 에이전트가 작업 중입니다.")
+    text = req.prompt.strip()
+    if len(text) < 2:
+        raise HTTPException(status_code=400, detail="계획이나 희망 진로를 2자 이상 입력해 주세요.")
+
+    store = load_store()
+    next_num = len(store["mines"]) + 1
+    mine_id = f"mine_{uuid.uuid4().hex[:6]}"
+    new_mine = {
+        "id": mine_id,
+        "title": f"Mine {next_num}",
+        "career_goal": text[:28],
+        "phase": "clarifying",
+        "questions": [],
+        "messages": [{"role": "user", "text": text}],
+        "summary": "",
+        "hard_skills": [],
+        "soft_skills": [],
+    }
+    store["mines"].append(new_mine)
+    save_store(store)
+
+    mine_phase = 'clarifying'
+    JOB_STATE.update(running=True, mine_id=mine_id, phase=mine_phase, logs=[], error=None, started_at=time.time())
+    t = threading.Thread(target=_run_codex_phase1, args=(mine_id, text, store["profile"]), daemon=True)
+    t.start()
+    return {"mine": new_mine}
+
+
+@app.post("/api/mines/{mine_id}/answer")
+@serialized
+def answer_mine(mine_id: str, req: AnswerRequest):
+    if JOB_STATE["running"]:
+        raise HTTPException(status_code=409, detail="현재 Codex 에이전트가 작업 중입니다.")
+    ans = req.answers.strip()
+    if len(ans) < 2:
+        raise HTTPException(status_code=400, detail="답변을 입력해 주세요.")
+
+    store = load_store()
+    mine = next((m for m in store["mines"] if m["id"] == mine_id), None)
+    if not mine:
+        raise HTTPException(status_code=404, detail="Mine을 찾을 수 없습니다.")
+
+    if mine["phase"] != "waiting_answers":
+        raise HTTPException(409, "답변을 기다리는 Mine이 아닙니다.")
+    mine["messages"].append({"role": "user", "text": ans})
+    mine["phase"] = "matching"
+    save_store(store)
+
+    mine_phase = 'matching'
+    JOB_STATE.update(running=True, mine_id=mine_id, phase=mine_phase, logs=[], error=None, started_at=time.time())
+    t = threading.Thread(target=_run_codex_phase2, args=(mine_id, ans, store["profile"]), daemon=True)
+    t.start()
+    return {"status": "started"}
+
+
+@app.post("/api/mines/{mine_id}/retry")
+@serialized
+def retry_mine(mine_id: str):
+    if JOB_STATE["running"]:
+        raise HTTPException(status_code=409, detail="현재 Codex 에이전트가 작업 중입니다.")
+    store = load_store()
+    mine = next((m for m in store["mines"] if m["id"] == mine_id), None)
+    if not mine:
+        raise HTTPException(status_code=404, detail="Mine을 찾을 수 없습니다.")
+    if mine["phase"] != "failed":
+        raise HTTPException(status_code=409, detail="실패한 Mine만 재시도할 수 있습니다.")
+    first_user_msg = next((m.get("text", "") for m in mine.get("messages", []) if m.get("role") == "user"), mine["career_goal"])
+    mine["phase"] = "clarifying"
+    save_store(store)
+    JOB_STATE.update(running=True, mine_id=mine_id, phase="clarifying", logs=[], error=None, started_at=time.time())
+    t = threading.Thread(target=_run_codex_phase1, args=(mine_id, first_user_msg, store["profile"]), daemon=True)
+    t.start()
+    return {"status": "retrying"}
+
+
+@app.delete("/api/mines/{mine_id}")
+@serialized
+def delete_mine(mine_id: str):
+    if JOB_STATE["running"] and JOB_STATE["mine_id"] == mine_id:
+        raise HTTPException(409, "작업 중인 Mine입니다.")
+    store = load_store()
+    store["mines"] = [m for m in store["mines"] if m["id"] != mine_id]
+    save_store(store)
+    return {"status": "deleted"}
+
+
+@app.post("/api/demo")
+@serialized
+def load_demo_mines():
+    """스케치 기반 UX 즉시 미리보기용 샘플 데이터 적재."""
+    store = load_store()
+    demo_mines = [
+        {
+            "id": "demo_mine_1",
+            "title": "Mine 1",
+            "career_goal": "국제통상전문가",
+            "phase": "completed",
+            "questions": [
+                "1Q. 특정 국가·권역(미국/EU/중국/일본) 특화를 원하나요, 다자 통상(WTO·FTA) 전반을 원하나요?",
+                "2Q. 통상법·계약 실무 쪽에 가까운가요, 거시·환율·산업정책 분석 쪽에 가까운가요?",
+                "3Q. 영어 외에 활용하고 싶은 제2외국어나 원어강의 수용 범위가 있나요?",
+            ],
+            "messages": [
+                {"role": "user", "text": "국제통상전문가 되고파"},
+                {
+                    "role": "agent",
+                    "type": "questions",
+                    "intro": "질문을 통해 모호한 진로를 좁혀볼게요.",
+                    "questions": [
+                        "1Q. 특정 국가·권역(미국/EU/중국/일본) 특화를 원하나요, 다자 통상(WTO·FTA) 전반을 원하나요?",
+                        "2Q. 통상법·계약 실무 쪽에 가까운가요, 거시·환율·산업정책 분석 쪽에 가까운가요?",
+                        "3Q. 영어 외에 활용하고 싶은 제2외국어나 원어강의 수용 범위가 있나요?",
+                    ],
+                },
+                {"role": "user", "text": "1Q. 다자 통상 + 동아시아 2Q. 통상법이랑 거시·환율 둘 다 3Q. 영어 위주"},
+                {"role": "agent", "type": "result", "summary": "1Q~3Q 답변을 바탕으로 다자 통상법·거시경제 하드스킬과 협상·이슈 토론 소프트스킬을 2~4학년 단계로 묶었습니다."},
+            ],
+            "summary": "1Q~3Q 답변을 바탕으로 다자 통상법·거시경제 하드스킬과 협상·이슈 토론 소프트스킬을 2~4학년 단계로 묶었습니다.",
+            "hard_skills": [
+                {
+                    "name": "통상법·계약",
+                    "description": "국제물품매매계약(CISG)과 다자 통상규범 해석 역량",
+                    "courses": [
+                        {"base_code": "D012322", "course_name": "International Contract Law", "tier": "본전공", "department": "국제통상학과", "grade": "2", "credit": "3", "stage": "입문", "rationale": "국제무역에서 중요한 역할을 하는 국제물품매매계약에 초점을 맞춘다. 특히 국제물품매매계약에 관한 유엔협약의 여러 조항을 학습하고 적용한다.", "caution": "1전공생 수강 불가 / 1전공자만"},
+                    ],
+                },
+                {
+                    "name": "경제·국제금융",
+                    "description": "무역이론·관세·환율 및 국제수지 구조 분석",
+                    "courses": [
+                        {"base_code": "D023574", "course_name": "International Trade Theory", "tier": "본전공", "department": "국제통상학과", "grade": "2", "credit": "3", "stage": "입문", "rationale": "이 과목은 국제무역을 이해할 수 있도록 이론과 무역정책을 소개하는 것을 목적으로 합니다. 구체적으로 왜 국가간 무역이 발생하는가? 어떤 재화들이 교환되는가? 그것이 자원배분과 경제의 후생에 미치는 영향은 무엇인가? 국제무역과 관련된 정부 정책은 무엇이 있으며 어떤 효과를 기대하는가? 등", "caution": "1전공생 수강 불가 / 1전공자만"},
+                        {"base_code": "D013043", "course_name": "국제금융론", "tier": "이중(부)전공", "department": "경영학전공", "grade": "3", "credit": "3", "stage": "심화", "rationale": "본 강좌는 수강생들이 국제금융시장의 구조와 운용방식을 이해하고 국제금융시장에서 활용되는 수단에 대한 지식을 습득하는 것을 목표로 하고 있다. 그리고 학습한 내용을 현실에서 발생하는 국제금융 관련 이슈와 연관지어 생각하고 원리를 적용하는 것을 지향하고 있다. 이를 위하여 국제금융시장에 참", "caution": "사전, 선착순 수강신청: 1전공자만 / 변경기간 학부 홈페이지 참고"},
+                    ],
+                },
+            ],
+            "soft_skills": [
+                {
+                    "name": "협상·설득",
+                    "description": "통상협상 사례 토론 및 영문 정책 논증 역량",
+                    "courses": [
+                        {"base_code": "D013851", "course_name": "International Conflict and Game Theory", "tier": "본전공", "department": "국제통상학과", "grade": "3", "credit": "3", "stage": "실전", "rationale": "이 과목은 게임이론의 기초를 소개한다. 학생들은 전략적 상황을 식별하고 모형화하며, 자기 이익을 추구하는 의사결정자들의 행동을 토대로 균형 결과를 도출하는 법을 배운다. 주요 주제는 전략형 게임, 동적 게임, 반복게임, 베이즈 게임이다.", "caution": ""},
+                    ],
+                },
+            ],
+        },
+        {
+            "id": "demo_mine_2",
+            "title": "Mine 2",
+            "career_goal": "채권 트레이더",
+            "phase": "completed",
+            "questions": [],
+            "messages": [
+                {"role": "user", "text": "채권 트레이더·리스크 관리 쪽 로드맵 짜줘"},
+                {"role": "agent", "type": "result", "summary": "금리·채권 가격결정과 ALM·파생상품 헤지 중심으로 본전공·이중전공·경제학 타전공을 연결했습니다."},
+            ],
+            "summary": "금리·채권 가격결정과 ALM·파생상품 헤지 중심으로 본전공·이중전공·경제학 타전공을 연결했습니다.",
+            "hard_skills": [
+                {
+                    "name": "경제·국제금융",
+                    "description": "금리·이자율 기간구조와 거시 금융시장 이해 (Mine 1과 공통 브리지)",
+                    "courses": [
+                        {"base_code": "D024111", "course_name": "금융시장과금융기관", "tier": "타전공", "department": "경제학전공", "grade": "4", "credit": "3", "stage": "심화", "rationale": "[리스크] 2008년 글로벌 금융위기 이후 각 국의 규제 당국은 은행, 증권 등의 금융기관에 대해 보다 엄격한 리스크 관리 체계를 수립하고 이를 이행할 것을 강제하고 있다. 이는 적극적인 투자와 더불어 소극적인 투자, 즉 리스크 관리에 대한 필요성과 중요성이 강조되는 추세를 의미한다. ", "caution": "전자칠판, 수강제한없음"},
+                    ],
+                },
+                {
+                    "name": "파생·리스크관리",
+                    "description": "선물·선도 헤지 및 VaR 기반 리스크 측정",
+                    "courses": [
+                        {"base_code": "D033701", "course_name": "파생금융상품론", "tier": "이중(부)전공", "department": "경영학전공", "grade": "3", "credit": "3", "stage": "심화", "rationale": "금융 파생증권에 대한 기초 이해를 제공하는 과목이다. 다양한 파생증권의 시장 작동 방식과 상품 특성, 가격 결정 방법을 다룬다. 가치평가 모형과 거래전략이 이론과 실무에서 갖는 의미도 탐구한다. 거래 실습을 통해 거래 기술을 익히고, 수업에서 배운 내용을 실제 시장에 적용한다.", "caution": "사전, 선착순 수강신청: 1전공자,이중전공자만 / 변경기간 학부 홈페이지 참고 / 사전, 선착순 수강신청: 1전공자만 / 변경기간 학부 홈페이지 참고"},
+                    ],
+                },
+            ],
+            "soft_skills": [
+                {
+                    "name": "위기대응·의사결정",
+                    "description": "불확실성 하의 포트폴리오 판단 및 리스크 커뮤니케이션",
+                    "courses": [],
+                },
+            ],
+        },
+    ]
+    existing_ids = {m["id"] for m in store["mines"]}
+    for demo in demo_mines:
+        if demo["id"] not in existing_ids:
+            demo["title"] = f"Mine {len(store['mines']) + 1}"
+            store["mines"].append(demo)
+    save_store(store)
+    return {"status": "ok"}
+
+
+@app.get("/api/courses/{base_code}")
+def get_course_detail(base_code: str):
+    c = COURSE_BY_CODE.get(base_code)
+    if not c:
+        raise HTTPException(status_code=404, detail="과목을 찾을 수 없습니다. (데모 코드이거나 미등록 코드)")
+    return c
+
+
+@app.get("/api/mines/{mine_id}/export.csv")
+def export_mine_csv(mine_id: str):
+    store = load_store()
+    mine = next((m for m in store["mines"] if m["id"] == mine_id), None)
+    if not mine:
+        raise HTTPException(status_code=404, detail="Mine을 찾을 수 없습니다.")
+
+    buf = io.StringIO()
+    buf.write("\ufeff")
+    w = csv.writer(buf)
+    w.writerow(["스킬구분", "스킬명", "단계", "이수구분", "과목코드", "과목명", "개설학과", "학년", "학점", "추천근거", "주의사항"])
+    for cat, key in [("하드스킬", "hard_skills"), ("소프트스킬", "soft_skills")]:
+        for sk in mine.get(key, []):
+            for c in sk.get("courses", []):
+                w.writerow([
+                    cat, sk.get("name", ""), c.get("stage", ""), c.get("tier", ""),
+                    c.get("base_code", ""), c.get("course_name", ""), c.get("department", ""),
+                    c.get("grade", ""), c.get("credit", ""), c.get("rationale", ""), c.get("caution", ""),
+                ])
+    buf.seek(0)
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename={mine['title'].replace(' ', '_')}.csv"},
+    )
+
+
+HTML_PAGE = r"""<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HUFS Curator</title>
+  <meta name="theme-color" content="#0e172a" />
+  <meta name="color-scheme" content="dark" />
+  <script src="/assets/tailwind.js"></script>
+  <script src="/assets/d3.min.js"></script>
+  <style>
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 999px; }
+    .node-label { pointer-events: none; user-select: none; }
+  </style>
+</head>
+<body class="bg-[#0e172a] text-slate-100 h-screen overflow-hidden flex">
+
+  <!-- 왼쪽 접이식 사이드바 -->
+  <aside id="sidebar" class="w-64 shrink-0 bg-slate-950 border-r border-slate-800 flex flex-col transition-all duration-200">
+    <div class="p-4 border-b border-slate-800 flex items-center justify-between">
+      <div>
+        <div class="text-sm font-bold text-white tracking-tight">HUFS Curator</div>
+        <div class="text-[11px] text-emerald-400">Local Codex Agent</div>
+      </div>
+      <button onclick="openProfileModal()" title="전공·학년 설정"
+        class="rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:border-emerald-500">
+        내 전공
+      </button>
+    </div>
+
+    <div class="px-3 pt-3">
+      <button onclick="selectView('graph')" id="nav-graph"
+        class="w-full flex items-center justify-between rounded-xl px-3 py-2.5 text-sm font-semibold transition">
+        <span>Ask · [Graph]</span>
+        <span class="text-[10px] text-emerald-400">Main</span>
+      </button>
+    </div>
+
+    <div class="px-4 pt-4 pb-1 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">My Mines</div>
+    <nav id="mineNav" class="flex-1 overflow-y-auto px-3 space-y-1 pb-4"></nav>
+
+    <div class="p-3 border-t border-slate-800 text-[11px] text-slate-400 space-y-1.5">
+      <div id="profileBadge" class="truncate text-slate-300"></div>
+      <button onclick="loadDemo()" class="w-full rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 py-1.5 text-[11px] text-slate-400">
+        샘플 그래프 미리보기
+      </button>
+    </div>
+  </aside>
+
+  <!-- 오른쪽 메인 영역 -->
+  <div class="flex-1 flex flex-col min-w-0 h-screen">
+    <!-- 상단 바 -->
+    <header class="h-14 shrink-0 border-b border-slate-800 bg-[#0e172a]/90 px-4 flex items-center justify-between">
+      <div class="flex items-center gap-3">
+        <button onclick="toggleSidebar()" title="사이드바 접기/펼치기"
+          class="rounded-lg border border-slate-700 hover:border-emerald-500 px-2.5 py-1 text-xs text-slate-300">
+          ◧
+        </button>
+        <h1 id="viewTitle" class="text-sm font-bold text-white">[Graph]</h1>
+        <span id="viewSub" class="text-xs text-slate-400 hidden sm:inline"></span>
+      </div>
+      <div id="headerActions" class="flex items-center gap-2"></div>
+    </header>
+
+    <!-- 중앙 콘텐츠 (Graph 또는 Mine 뷰) -->
+    <main class="flex-1 relative overflow-hidden flex flex-col">
+      <!-- 1. Graph 뷰 -->
+      <div id="graphView" class="flex-1 relative">
+        <svg id="graphSvg" class="w-full h-full"></svg>
+        <div id="graphEmpty" class="hidden absolute inset-0 flex flex-col items-center justify-center text-center p-6 pointer-events-none">
+          <p class="text-base font-bold text-slate-200">아직 생성된 진로 그래프가 없습니다</p>
+          <p class="text-xs text-slate-400 mt-1.5 max-w-sm">
+            아래 입력창에 "국제통상전문가 되고파"처럼 계획을 입력하거나, 왼쪽 하단 '샘플 그래프 미리보기'를 눌러 UX를 바로 확인해 보세요.
+          </p>
+        </div>
+        <!-- 그래프 노드 클릭 시 팝업 카드 -->
+        <div id="skillPopup" class="hidden absolute top-4 right-4 w-80 max-h-[70%] overflow-y-auto rounded-2xl bg-slate-900/95 border border-slate-700 p-4 shadow-2xl">
+          <div class="flex justify-between items-start">
+            <div>
+              <span id="spCat" class="text-[10px] font-bold px-2 py-0.5 rounded-full"></span>
+              <h3 id="spName" class="text-sm font-bold text-white mt-1.5"></h3>
+            </div>
+            <button onclick="document.getElementById('skillPopup').classList.add('hidden')" class="text-xs text-slate-400">✕</button>
+          </div>
+          <p id="spDesc" class="text-xs text-slate-400 mt-1.5"></p>
+          <div id="spCourses" class="mt-3 space-y-2"></div>
+        </div>
+      </div>
+
+      <!-- 2. Mine 뷰 (1Q~3Q + 2열 하드/소프트스킬) -->
+      <div id="mineView" class="hidden flex-1 overflow-y-auto p-5 space-y-5 max-w-5xl w-full mx-auto"></div>
+
+      <!-- 실시간 Codex 로그 바 -->
+      <div id="liveLogBar" class="hidden shrink-0 border-t border-slate-800 bg-slate-950 px-4 py-2.5">
+        <div class="flex items-center justify-between text-xs">
+          <span class="font-bold text-emerald-400 animate-pulse" id="liveLogTitle">Codex 에이전트 실행 중...</span>
+          <button onclick="document.getElementById('liveLogPre').classList.toggle('hidden')" class="text-[11px] text-slate-400 underline">로그 펼치기/접기</button>
+        </div>
+        <pre id="liveLogPre" class="mt-2 text-[11px] text-slate-400 font-mono max-h-32 overflow-y-auto whitespace-pre-wrap"></pre>
+      </div>
+    </main>
+
+    <!-- 하단 고정 입력창 ("너의 계획을 알려줘") -->
+    <footer class="shrink-0 border-t border-slate-800 bg-slate-950/95 p-3">
+      <div class="max-w-3xl mx-auto flex gap-2">
+        <input id="planInput" type="text"
+          placeholder="너의 계획을 알려줘 (예: 국제통상전문가 되고파 / 1Q~3Q 답변 입력)"
+          onkeydown="if(event.key==='Enter') handleSend()"
+          class="flex-1 rounded-xl bg-slate-900 border border-slate-700 px-4 py-3 text-sm text-white placeholder-slate-500 focus:border-[#12b981] focus:outline-none" />
+        <button id="sendBtn" onclick="handleSend()"
+          class="rounded-xl bg-[#12b981] hover:bg-emerald-400 px-5 py-3 text-sm font-bold text-slate-950 disabled:opacity-40">
+          ↵
+        </button>
+      </div>
+    </footer>
+  </div>
+
+  <!-- 전공·학년 설정 모달 -->
+  <div id="profileModal" class="hidden fixed inset-0 z-40 bg-black/70 flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-5 space-y-4">
+      <div class="flex justify-between items-center">
+        <h3 class="text-sm font-bold text-white">내 전공 · 학년 설정</h3>
+        <button onclick="closeProfileModal()" class="text-xs text-slate-400">닫기 ✕</button>
+      </div>
+      <div class="space-y-3">
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">본전공</label>
+          <select id="pMain" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm"></select>
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">이중(부)전공</label>
+          <select id="pDouble" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm"></select>
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">현재 학년</label>
+          <select id="pGrade" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm">
+            <option>1학년</option><option>2학년</option><option>3학년</option><option>4학년</option>
+          </select>
+        </div>
+      </div>
+      <button onclick="saveProfile()" class="w-full rounded-xl bg-[#12b981] py-2.5 text-sm font-bold text-slate-950">저장</button>
+    </div>
+  </div>
+
+  <!-- 강의계획서 원문 모달 -->
+  <div id="syllabusModal" class="hidden fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-2xl w-full max-h-[85vh] overflow-y-auto p-6">
+      <div class="flex justify-between items-start">
+        <div>
+          <h3 id="sTitle" class="text-lg font-bold text-white"></h3>
+          <p id="sSub" class="text-xs text-slate-400 mt-0.5"></p>
+        </div>
+        <button onclick="document.getElementById('syllabusModal').classList.add('hidden')" class="text-xs text-slate-400">닫기 ✕</button>
+      </div>
+      <div id="sNote" class="hidden mt-3 rounded-lg bg-amber-950/60 border border-amber-700/50 p-3 text-xs text-amber-200"></div>
+      <div class="mt-4">
+        <h4 class="text-xs font-bold text-emerald-400">교과목 개요</h4>
+        <p id="sOverview" class="mt-1 text-sm text-slate-200 whitespace-pre-line leading-relaxed"></p>
+      </div>
+      <div class="mt-4">
+        <h4 class="text-xs font-bold text-emerald-400">주차별 강의 내용</h4>
+        <ul id="sWeekly" class="mt-1.5 space-y-1 text-xs text-slate-300"></ul>
+      </div>
+      <div class="mt-5 text-right">
+        <a id="sLink" target="_blank" class="inline-block rounded-lg bg-[#12b981] px-4 py-2 text-xs font-bold text-slate-950">공식 강의계획서 열기 ↗</a>
+      </div>
+    </div>
+  </div>
+
+<script>
+function esc(value) {
+  return String(value ?? '').replace(/[&<>"']/g, ch => (
+    {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]
+  ));
+}
+let STATE = { departments: [], profile: {}, mines: [], job: {} };
+let CURRENT_VIEW = 'graph'; // 'graph' or mine_id
+let MINE_DISPLAY_MODE = 'skills'; // 'skills' (2열) or 'roadmap' (단계별)
+let POLL_TIMER = null;
+
+async function fetchState() {
+  const res = await fetch('/api/state');
+  STATE = await res.json();
+  renderSidebar();
+  renderCurrentView();
+  renderJobBar();
+
+  if (STATE.job.running && !POLL_TIMER) {
+    POLL_TIMER = setInterval(fetchState, 1500);
+  } else if (!STATE.job.running && POLL_TIMER) {
+    clearInterval(POLL_TIMER);
+    POLL_TIMER = null;
+  }
+}
+
+function toggleSidebar() {
+  const sb = document.getElementById('sidebar');
+  sb.classList.toggle('hidden');
+}
+
+function selectView(viewId) {
+  CURRENT_VIEW = viewId;
+  document.getElementById('skillPopup').classList.add('hidden');
+  renderSidebar();
+  renderCurrentView();
+}
+
+function renderSidebar() {
+  const p = STATE.profile || {};
+  document.getElementById('profileBadge').textContent =
+    `${p.main_major || ''} ${p.double_major ? '· ' + p.double_major : ''} (${p.current_grade || ''})`;
+
+  const navGraph = document.getElementById('nav-graph');
+  navGraph.className = `w-full flex items-center justify-between rounded-xl px-3 py-2.5 text-sm font-semibold transition ${
+    CURRENT_VIEW === 'graph' ? 'bg-slate-800 text-white border border-slate-700' : 'text-slate-400 hover:bg-slate-900'
+  }`;
+
+  const nav = document.getElementById('mineNav');
+  nav.innerHTML = (STATE.mines || []).map(m => {
+    const active = CURRENT_VIEW === m.id;
+    return `
+      <div class="group flex items-center justify-between rounded-xl px-3 py-2 cursor-pointer transition ${
+        active ? 'bg-slate-800 text-white border border-slate-700' : 'text-slate-400 hover:bg-slate-900'
+      }" onclick="selectView('${m.id}')">
+        <div class="min-w-0">
+          <div class="text-xs font-bold">${esc(m.title)}</div>
+          <div class="text-[11px] truncate ${active ? 'text-emerald-400' : 'text-slate-500'}">${esc(m.career_goal)}</div>
+        </div>
+        <button onclick="event.stopPropagation(); deleteMine('${m.id}')" title="삭제"
+          class="opacity-0 group-hover:opacity-100 text-[11px] text-slate-500 hover:text-red-400 px-1">✕</button>
+      </div>
+    `;
+  }).join('');
+}
+
+function renderCurrentView() {
+  const graphView = document.getElementById('graphView');
+  const mineView = document.getElementById('mineView');
+  const actions = document.getElementById('headerActions');
+  const input = document.getElementById('planInput');
+
+  if (CURRENT_VIEW === 'graph') {
+    graphView.classList.remove('hidden');
+    mineView.classList.add('hidden');
+    document.getElementById('viewTitle').textContent = '[Graph]';
+    document.getElementById('viewSub').textContent = '진로 노드 클릭 → Mine 이동 · 스킬 노드 클릭 → 매칭 과목 보기';
+    actions.innerHTML = '';
+    input.placeholder = '너의 계획을 알려줘 (새 Mine 생성: 예) 국제통상전문가 되고파)';
+    renderGraph();
+    return;
+  }
+
+  const mine = STATE.mines.find(m => m.id === CURRENT_VIEW);
+  if (!mine) { selectView('graph'); return; }
+
+  graphView.classList.add('hidden');
+  mineView.classList.remove('hidden');
+  document.getElementById('viewTitle').textContent = `[${mine.title}] ${mine.career_goal}`;
+  document.getElementById('viewSub').textContent =
+    mine.phase === 'waiting_answers' ? '1Q~3Q 답변 대기 중' : (mine.phase === 'completed' ? '스킬 매칭 완료' : (mine.phase === 'failed' ? '질문 생성 실패 · 계획을 다시 입력해 주세요' : 'Codex 처리 중...'));
+
+  actions.innerHTML = mine.phase === 'completed' ? `
+    <div class="flex rounded-lg border border-slate-700 overflow-hidden text-xs">
+      <button onclick="MINE_DISPLAY_MODE='skills'; renderCurrentView()" class="px-2.5 py-1 ${MINE_DISPLAY_MODE==='skills'?'bg-emerald-500 text-slate-950 font-bold':'bg-slate-900 text-slate-300'}">하드/소프트 2열</button>
+      <button onclick="MINE_DISPLAY_MODE='roadmap'; renderCurrentView()" class="px-2.5 py-1 ${MINE_DISPLAY_MODE==='roadmap'?'bg-emerald-500 text-slate-950 font-bold':'bg-slate-900 text-slate-300'}">학년별 로드맵</button>
+    </div>
+    <a href="/api/mines/${mine.id}/export.csv" class="rounded-lg bg-slate-800 border border-slate-700 px-3 py-1 text-xs font-semibold text-emerald-400">CSV</a>
+  ` : '';
+
+  input.placeholder = mine.phase === 'waiting_answers'
+    ? '1Q, 2Q, 3Q에 대한 답변을 편하게 적어줘 (예: 1Q. 다자통상 2Q. 통상법과 환율 3Q. 영어 위주)'
+    : '추가 조건이나 새 계획을 입력해줘';
+
+  renderMineDetail(mine);
+}
+
+function tierColor(tier) {
+  if (tier === '본전공') return 'bg-sky-950 text-sky-300 border-sky-800';
+  if (tier === '이중(부)전공') return 'bg-emerald-950 text-emerald-300 border-emerald-800';
+  return 'bg-amber-950 text-amber-300 border-amber-800';
+}
+
+function renderMineDetail(mine) {
+  const el = document.getElementById('mineView');
+  let html = '';
+
+  // 대화 내역 (사용자 말풍선 + 1Q~3Q)
+  for (const msg of (mine.messages || [])) {
+    if (msg.role === 'user') {
+      html += `
+        <div class="flex justify-end">
+          <div class="rounded-2xl rounded-tr-sm bg-slate-800 border border-slate-700 px-4 py-2.5 text-sm text-white max-w-xl">
+            ${esc(msg.text)}
+          </div>
+        </div>`;
+    } else if (msg.type === 'questions') {
+      html += `
+        <div class="rounded-2xl bg-slate-900/90 border border-slate-800 p-5 space-y-3">
+          <div class="text-xs font-semibold text-emerald-400">${esc(msg.intro || '질문을 통해 모호한 진로를 좁혀볼게요.')} <span class="text-slate-500">(질문은 최대 3개)</span></div>
+          <div class="space-y-2.5">
+            ${(msg.questions || []).map(q => `<div class="rounded-xl bg-slate-950 border border-slate-800 px-4 py-3 text-sm text-slate-200">${esc(q)}</div>`).join('')}
+          </div>
+        </div>`;
+    }
+  }
+
+  // Phase 1 실패 시 원클릭 복구 카드
+  if (mine.phase === 'failed') {
+    html += `
+      <div class="rounded-2xl bg-red-950/40 border border-red-800/70 p-4 flex items-center justify-between gap-3">
+        <div>
+          <div class="text-xs font-bold text-red-300">질문(1Q~3Q) 생성이 중단되었습니다</div>
+          <p class="mt-1 text-xs text-slate-300">같은 계획으로 바로 다시 시도하거나, 아래 입력창에 새 계획을 입력할 수 있습니다.</p>
+        </div>
+        <button onclick="retryMine('${mine.id}')" class="shrink-0 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-3.5 py-2 text-xs font-bold text-slate-950">
+          다시 시도
+        </button>
+      </div>`;
+  }
+
+  // Phase 2 완료 결과
+  if (mine.phase === 'completed') {
+    html += `
+      <div class="rounded-2xl bg-slate-900 border border-emerald-900/60 p-4">
+        <div class="text-xs font-bold text-emerald-400">1Q · 2Q · 3Q 기반 추천 전략</div>
+        <p class="mt-1.5 text-sm text-slate-200 leading-relaxed">${esc(mine.summary || '')}</p>
+      </div>`;
+
+    if (MINE_DISPLAY_MODE === 'skills') {
+      // 스케치 그대로: [하드스킬] / [소프트스킬] 2열 배치
+      const renderSkillCol = (title, badgeCls, skills) => `
+        <div class="rounded-2xl bg-slate-900/80 border border-slate-800 p-4 space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-800 pb-2.5">
+            <h3 class="text-sm font-bold text-white">[${title}]</h3>
+            <span class="text-[11px] px-2 py-0.5 rounded-full ${badgeCls}">${(skills || []).length}개 역량</span>
+          </div>
+          ${(skills || []).map((sk, idx) => `
+            <div class="space-y-2">
+              <div class="text-sm font-bold text-slate-100">${idx + 1}. ${esc(sk.name)}</div>
+              <p class="text-xs text-slate-400">${esc(sk.description || '')}</p>
+              <div class="space-y-2 pl-2 border-l-2 border-slate-800">
+                ${(sk.courses || []).map(c => `
+                  <div onclick="openSyllabus(this.dataset.code)" data-code="${esc(c.base_code)}" class="cursor-pointer rounded-xl bg-slate-950 border border-slate-800 hover:border-emerald-500 p-3 transition">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="text-xs font-bold text-white">${esc(c.course_name)}</span>
+                      <span class="text-[10px] px-2 py-0.5 rounded-full border ${tierColor(c.tier)}">${esc(c.tier)}</span>
+                    </div>
+                    <div class="mt-1 text-[11px] text-slate-400">${esc(c.department)} · ${esc(c.grade || '-')}학년 · ${esc(c.credit || '-')}학점 · <span class="text-emerald-400">${esc(c.stage || '')}</span></div>
+                    <p class="mt-1.5 text-xs text-slate-300 leading-relaxed">${esc(c.rationale || '')}</p>
+                    ${c.caution ? `<p class="mt-1 text-[11px] text-amber-300">⚠ ${esc(c.caution)}</p>` : ''}
+                  </div>
+                `).join('') || '<div class="text-xs text-slate-500">매칭 과목 없음</div>'}
+              </div>
+            </div>
+          `).join('')}
+        </div>`;
+
+      html += `
+        <div class="grid gap-5 md:grid-cols-2">
+          ${renderSkillCol('하드스킬', 'bg-emerald-950 text-emerald-400', mine.hard_skills)}
+          ${renderSkillCol('소프트스킬', 'bg-indigo-950 text-indigo-300', mine.soft_skills)}
+        </div>`;
+    } else {
+      // 학년/난도별 로드맵 뷰
+      const stages = ['입문', '심화', '실전'];
+      const allCourses = [];
+      for (const [cat, key] of [['하드스킬', 'hard_skills'], ['소프트스킬', 'soft_skills']]) {
+        for (const sk of (mine[key] || [])) {
+          for (const c of (sk.courses || [])) {
+            allCourses.push({ ...c, skill_name: sk.name, skill_cat: cat });
+          }
+        }
+      }
+      html += `<div class="space-y-4">` + stages.map(st => {
+        const list = allCourses.filter(c => (c.stage || '').includes(st));
+        return `
+          <div class="rounded-2xl bg-slate-900/80 border border-slate-800 p-4">
+            <h3 class="text-sm font-bold text-emerald-400 mb-3">${st} 단계 (${list.length}과목)</h3>
+            <div class="grid gap-3 md:grid-cols-2">
+              ${list.map(c => `
+                <div onclick="openSyllabus(this.dataset.code)" data-code="${esc(c.base_code)}" class="cursor-pointer rounded-xl bg-slate-950 border border-slate-800 hover:border-emerald-500 p-3.5">
+                  <div class="flex justify-between items-start gap-2">
+                    <span class="text-sm font-bold text-white">${esc(c.course_name)}</span>
+                    <span class="text-[10px] px-2 py-0.5 rounded-full border ${tierColor(c.tier)}">${esc(c.tier)}</span>
+                  </div>
+                  <div class="mt-1 text-xs text-slate-400">${esc(c.department)} · ${esc(c.grade || '-')}학년 · [${esc(c.skill_cat)}] ${esc(c.skill_name)}</div>
+                  <p class="mt-1.5 text-xs text-slate-300">${esc(c.rationale || '')}</p>
+                </div>
+              `).join('') || '<div class="text-xs text-slate-500">해당 단계 과목 없음</div>'}
+            </div>
+          </div>`;
+      }).join('') + `</div>`;
+    }
+  }
+
+  el.innerHTML = html;
+}
+
+function renderGraph() {
+  const svg = d3.select('#graphSvg');
+  svg.selectAll('*').remove();
+
+  const mines = STATE.mines || [];
+  const emptyEl = document.getElementById('graphEmpty');
+  if (mines.length === 0) {
+    emptyEl.classList.remove('hidden');
+    return;
+  }
+  emptyEl.classList.add('hidden');
+
+  const container = document.getElementById('graphView');
+  const width = container.clientWidth || 900;
+  const height = container.clientHeight || 600;
+
+  const nodesMap = new Map();
+  const links = [];
+  const mineColors = ['#12b981', '#f59e0b', '#38bdf8', '#a78bfa', '#fb7185'];
+
+  mines.forEach((m, idx) => {
+    const color = mineColors[idx % mineColors.length];
+    nodesMap.set(m.id, {
+      id: m.id,
+      type: 'mine',
+      label: m.title,
+      sub: `[${esc(m.career_goal)}]`,
+      color,
+      radius: 22,
+      mine: m,
+    });
+
+    const addSkill = (sk, cat) => {
+      const skillId = `skill_${sk.name.trim()}`;
+      if (!nodesMap.has(skillId)) {
+        nodesMap.set(skillId, {
+          id: skillId,
+          type: 'skill',
+          category: cat,
+          label: sk.name,
+          sub: `[${cat}]`,
+          color: cat === '하드스킬' ? '#34d399' : '#818cf8',
+          radius: 11,
+          description: sk.description || '',
+          courses: [...(sk.courses || [])],
+        });
+      } else {
+        const existing = nodesMap.get(skillId);
+        existing.courses = [...existing.courses, ...(sk.courses || [])];
+        existing.radius = Math.min(18, existing.radius + 3);
+      }
+      links.push({ source: m.id, target: skillId, color });
+    };
+
+    (m.hard_skills || []).forEach(sk => addSkill(sk, '하드스킬'));
+    (m.soft_skills || []).forEach(sk => addSkill(sk, '소프트스킬'));
+  });
+
+  const nodes = Array.from(nodesMap.values());
+  const g = svg.append('g');
+  svg.call(d3.zoom().scaleExtent([0.4, 2.5]).on('zoom', (e) => g.attr('transform', e.transform)));
+
+  const sim = d3.forceSimulation(nodes)
+    .force('link', d3.forceLink(links).id(d => d.id).distance(125))
+    .force('charge', d3.forceManyBody().strength(-380))
+    .force('center', d3.forceCenter(width / 2, height / 2))
+    .force('collide', d3.forceCollide().radius(d => d.radius + 26));
+
+  const link = g.append('g').selectAll('line').data(links).join('line')
+    .attr('stroke', '#334155').attr('stroke-width', 1.8).attr('stroke-opacity', 0.85);
+
+  const node = g.append('g').selectAll('g').data(nodes).join('g')
+    .style('cursor', 'pointer')
+    .call(d3.drag()
+      .on('start', (e, d) => { if (!e.active) sim.alphaTarget(0.3).restart(); d.fx = d.x; d.fy = d.y; })
+      .on('drag', (e, d) => { d.fx = e.x; d.fy = e.y; })
+      .on('end', (e, d) => { if (!e.active) sim.alphaTarget(0); d.fx = null; d.fy = null; })
+    )
+    .on('click', (e, d) => {
+      if (d.type === 'mine') selectView(d.id);
+      else showSkillPopup(d);
+    });
+
+  node.append('circle')
+    .attr('r', d => d.radius)
+    .attr('fill', d => d.type === 'mine' ? '#0e172a' : d.color)
+    .attr('stroke', d => d.color)
+    .attr('stroke-width', d => d.type === 'mine' ? 3 : 2);
+
+  node.append('text')
+    .attr('class', 'node-label')
+    .attr('dy', d => d.radius + 15)
+    .attr('text-anchor', 'middle')
+    .attr('fill', '#f8fafc')
+    .attr('font-size', d => d.type === 'mine' ? '12px' : '11px')
+    .attr('font-weight', d => d.type === 'mine' ? '700' : '500')
+    .text(d => d.label);
+
+  node.append('text')
+    .attr('class', 'node-label')
+    .attr('dy', d => d.radius + 29)
+    .attr('text-anchor', 'middle')
+    .attr('fill', d => d.type === 'mine' ? d.color : '#94a3b8')
+    .attr('font-size', '10px')
+    .text(d => d.sub);
+
+  sim.on('tick', () => {
+    link.attr('x1', d => d.source.x).attr('y1', d => d.source.y)
+        .attr('x2', d => d.target.x).attr('y2', d => d.target.y);
+    node.attr('transform', d => `translate(${d.x},${d.y})`);
+  });
+}
+
+function showSkillPopup(d) {
+  document.getElementById('spCat').textContent = d.category;
+  document.getElementById('spCat').className = `text-[10px] font-bold px-2 py-0.5 rounded-full ${
+    d.category === '하드스킬' ? 'bg-emerald-950 text-emerald-400' : 'bg-indigo-950 text-indigo-300'
+  }`;
+  document.getElementById('spName').textContent = d.label;
+  document.getElementById('spDesc').textContent = d.description || '';
+  const list = document.getElementById('spCourses');
+  list.innerHTML = (d.courses || []).map(c => `
+    <div onclick="openSyllabus(this.dataset.code)" data-code="${esc(c.base_code)}" class="cursor-pointer rounded-xl bg-slate-950 border border-slate-800 hover:border-emerald-500 p-2.5">
+      <div class="text-xs font-bold text-white">${esc(c.course_name)}</div>
+      <div class="text-[11px] text-slate-400 mt-0.5">${esc(c.department)} · ${esc(c.tier)} · ${esc(c.stage || '')}</div>
+    </div>
+  `).join('') || '<div class="text-xs text-slate-500">연결된 과목이 아직 없습니다.</div>';
+  document.getElementById('skillPopup').classList.remove('hidden');
+}
+
+function renderJobBar() {
+  const bar = document.getElementById('liveLogBar');
+  const job = STATE.job || {};
+  document.getElementById('sendBtn').disabled = !!job.running;
+
+  if (job.running || job.error) {
+    bar.classList.remove('hidden');
+    const sec = job.elapsed_sec != null ? ` (${Math.floor(job.elapsed_sec)}초 경과)` : '';
+    document.getElementById('liveLogTitle').textContent = job.error
+      ? `오류: ${job.error}`
+      : (job.phase === 'clarifying'
+          ? `Codex가 1Q~3Q 질문을 만들고 있습니다...${sec}`
+          : `Codex가 웹서칭 · MCP 과목 검증을 실행 중입니다...${sec}`);
+    const pre = document.getElementById('liveLogPre');
+    pre.textContent = (job.logs || []).join('\n');
+    pre.scrollTop = pre.scrollHeight;
+  } else {
+    bar.classList.add('hidden');
+  }
+}
+
+async function handleSend() {
+  const input = document.getElementById('planInput');
+  const text = input.value.trim();
+  if (!text || STATE.job.running) return;
+  input.value = '';
+
+  const currentMine = STATE.mines.find(m => m.id === CURRENT_VIEW);
+  if (CURRENT_VIEW === 'graph' || !currentMine || ['completed', 'failed'].includes(currentMine.phase)) {
+    const res = await fetch('/api/mines', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: text })
+    });
+    if (!res.ok) return alert((await res.json()).detail);
+    const data = await res.json();
+    CURRENT_VIEW = data.mine.id;
+  } else {
+    const res = await fetch(`/api/mines/${currentMine.id}/answer`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ answers: text })
+    });
+    if (!res.ok) return alert((await res.json()).detail);
+  }
+  await fetchState();
+}
+
+async function retryMine(id) {
+  const res = await fetch(`/api/mines/${id}/retry`, { method: 'POST' });
+  if (!res.ok) return alert((await res.json()).detail);
+  await fetchState();
+}
+
+async function deleteMine(id) {
+  await fetch(`/api/mines/${id}`, { method: 'DELETE' });
+  if (CURRENT_VIEW === id) CURRENT_VIEW = 'graph';
+  await fetchState();
+}
+
+async function loadDemo() {
+  await fetch('/api/demo', { method: 'POST' });
+  CURRENT_VIEW = 'graph';
+  await fetchState();
+}
+
+function openProfileModal() {
+  const p = STATE.profile || {};
+  const mSel = document.getElementById('pMain');
+  const dSel = document.getElementById('pDouble');
+  mSel.innerHTML = STATE.departments.map(d => `<option value="${esc(d)}" ${d === p.main_major ? 'selected' : ''}>${esc(d)}</option>`).join('');
+  dSel.innerHTML = '<option value="">선택 안 함</option>' + STATE.departments.map(d => `<option value="${esc(d)}" ${d === p.double_major ? 'selected' : ''}>${esc(d)}</option>`).join('');
+  document.getElementById('pGrade').value = p.current_grade || '2학년';
+  document.getElementById('profileModal').classList.remove('hidden');
+}
+
+function closeProfileModal() { document.getElementById('profileModal').classList.add('hidden'); }
+
+async function saveProfile() {
+  await fetch('/api/profile', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      main_major: document.getElementById('pMain').value,
+      double_major: document.getElementById('pDouble').value || null,
+      current_grade: document.getElementById('pGrade').value,
+    })
+  });
+  closeProfileModal();
+  await fetchState();
+}
+
+async function openSyllabus(code) {
+  const res = await fetch(`/api/courses/${code}`);
+  if (!res.ok) return alert((await res.json()).detail);
+  const c = await res.json();
+  document.getElementById('sTitle').textContent = c.course_name;
+  document.getElementById('sSub').textContent = `${esc(c.department)} · ${c.base_code} · ${esc(c.credit)}학점 · ${esc(c.grade)}학년`;
+  const note = document.getElementById('sNote');
+  if (c.combined_notes) { note.textContent = '수강 비고: ' + c.combined_notes; note.classList.remove('hidden'); }
+  else { note.classList.add('hidden'); }
+  document.getElementById('sOverview').textContent = c.primary_overview || '등록된 개요가 없습니다.';
+  document.getElementById('sWeekly').innerHTML = (c.primary_weekly || []).map(w =>
+    `<li class="border-b border-slate-800 py-1"><strong class="text-white">${esc(w.week)}주:</strong> ${esc(w.content)}</li>`
+  ).join('') || '<li class="text-slate-500">주차별 내용 미등록</li>';
+  document.getElementById('sLink').href = /^https?:\/\//i.test(c.primary_url || '') ? c.primary_url : '#';
+  document.getElementById('syllabusModal').classList.remove('hidden');
+}
+
+fetchState();
+</script>
+</body>
+</html>"""
+
+
+@app.get("/", response_class=HTMLResponse)
+def index_page():
+    return HTML_PAGE
+
+
+def _find_desktop_browser() -> str | None:
+    if os.name != "nt":
+        return None
+    candidates = [
+        shutil.which("msedge.exe"),
+        shutil.which("chrome.exe"),
+        str(Path(os.getenv("PROGRAMFILES(X86)", r"C:\Program Files (x86)")) / "Microsoft" / "Edge" / "Application" / "msedge.exe"),
+        str(Path(os.getenv("PROGRAMFILES", r"C:\Program Files")) / "Microsoft" / "Edge" / "Application" / "msedge.exe"),
+        str(Path(os.getenv("PROGRAMFILES", r"C:\Program Files")) / "Google" / "Chrome" / "Application" / "chrome.exe"),
+        str(Path(os.getenv("PROGRAMFILES(X86)", r"C:\Program Files (x86)")) / "Google" / "Chrome" / "Application" / "chrome.exe"),
+        str(Path(os.getenv("LOCALAPPDATA", "")) / "Google" / "Chrome" / "Application" / "chrome.exe"),
+    ]
+    for path in candidates:
+        if path and Path(path).is_file():
+            return path
+    return None
+
+
+def _wait_for_server(port: int, timeout: float = 15.0) -> None:
+    import socket
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.3):
+                return
+        except OSError:
+            time.sleep(0.15)
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    port = int(os.getenv("HUFS_PORT", "8765"))
+    url = f"http://127.0.0.1:{port}"
+    log_file = EXPORT_DIR / "app_error.log"
+
+    def _open_app():
+        _wait_for_server(port)
+        browser = _find_desktop_browser()
+        if browser and os.getenv("HUFS_BROWSER_MODE") != "tab":
+            profile_dir = EXPORT_DIR / ".app_profile"
+            profile_dir.mkdir(parents=True, exist_ok=True)
+            cmd = [
+                browser,
+                f"--app={url}",
+                f"--user-data-dir={profile_dir}",
+                "--window-size=1320,860",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-features=msEdgeSidebarV2",
+            ]
+            launched_at = time.time()
+            try:
+                proc = subprocess.Popen(cmd)
+                proc.wait()
+                # 전용 앱 창을 사용자가 닫으면 로컬 서버도 자동 종료
+                if time.time() - launched_at > 3.0:
+                    os._exit(0)
+                return
+            except Exception:
+                pass
+        webbrowser.open(url)
+
+    threading.Thread(target=_open_app, daemon=True).start()
+    try:
+        uvicorn.run(app, host="127.0.0.1", port=port, log_config=None)
+    except Exception as exc:
+        log_file.write_text(f"{type(exc).__name__}: {exc}\n", encoding="utf-8")
+        raise
