@@ -905,27 +905,28 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>CourseGem</title>
-  <meta name="theme-color" content="#0e172a" />
+  <link rel="icon" href="/assets/coursegem.ico">
+  <meta name="theme-color" content="#ffffff" />
   <meta name="color-scheme" content="dark" />
   <script src="/assets/tailwind.js"></script>
   <script src="/assets/d3.min.js"></script>
   <style>
     ::-webkit-scrollbar { width: 6px; height: 6px; }
-    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 999px; }
+    ::-webkit-scrollbar-thumb { background: #ffffff; border-radius: 999px; }
     .node-label { pointer-events: none; user-select: none; }
   </style>
 </head>
-<body class="bg-[#0e172a] text-slate-100 h-screen overflow-hidden flex">
+<body class="bg-[#ffffff] text-neutral-100 h-screen overflow-hidden flex">
 
   <!-- 왼쪽 접이식 사이드바 -->
-  <aside id="sidebar" class="w-64 shrink-0 bg-slate-950 border-r border-slate-800 flex flex-col transition-all duration-200">
-    <div class="p-4 border-b border-slate-800 flex items-center justify-between">
+  <aside id="sidebar" class="w-64 shrink-0 bg-neutral-950 border-r border-neutral-800 flex flex-col transition-all duration-200">
+    <div class="p-4 border-b border-neutral-800 flex items-center justify-between">
       <div>
-        <div class="text-sm font-bold text-white tracking-tight">CourseGem</div>
-        <div class="text-[11px] text-emerald-400">Local Codex Agent</div>
+        <div class="flex items-center gap-2"><img src="/assets/coursegem.svg" alt="" class="h-8 w-8"><span class="text-sm font-bold text-white tracking-tight">CourseGem</span></div>
+        <div class="text-[11px] text-neutral-400">Local Codex Agent</div>
       </div>
       <button onclick="openProfileModal()" title="전공·학년 설정"
-        class="rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:border-emerald-500">
+        class="rounded-lg border border-neutral-700 px-2 py-1 text-[11px] text-neutral-300 hover:border-neutral-500">
         내 정보
       </button>
     </div>
@@ -934,16 +935,16 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <button onclick="selectView('graph')" id="nav-graph"
         class="w-full flex items-center justify-between rounded-xl px-3 py-2.5 text-sm font-semibold transition">
         <span>Ask · [Graph]</span>
-        <span class="text-[10px] text-emerald-400">Main</span>
+        <span class="text-[10px] text-neutral-400">Main</span>
       </button>
     </div>
 
-    <div class="px-4 pt-4 pb-1 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">My Mines</div>
+    <div class="px-4 pt-4 pb-1 text-[11px] font-semibold text-neutral-500 uppercase tracking-wider">My Mines</div>
     <nav id="mineNav" class="flex-1 overflow-y-auto px-3 space-y-1 pb-4"></nav>
 
-    <div class="p-3 border-t border-slate-800 text-[11px] text-slate-400 space-y-1.5">
-      <div id="profileBadge" class="truncate text-slate-300"></div>
-      <button onclick="loadDemo()" class="w-full rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 py-1.5 text-[11px] text-slate-400">
+    <div class="p-3 border-t border-neutral-800 text-[11px] text-neutral-400 space-y-1.5">
+      <div id="profileBadge" class="truncate text-neutral-300"></div>
+      <button onclick="loadDemo()" class="w-full rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 py-1.5 text-[11px] text-neutral-400">
         샘플 그래프 미리보기
       </button>
     </div>
@@ -952,17 +953,17 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <!-- 오른쪽 메인 영역 -->
   <div class="flex-1 flex flex-col min-w-0 h-screen">
     <!-- 상단 바 -->
-    <header class="h-14 shrink-0 border-b border-slate-800 bg-[#0e172a]/90 px-4 flex items-center justify-between">
+    <header class="h-14 shrink-0 border-b border-neutral-800 bg-[#ffffff]/90 px-4 flex items-center justify-between">
       <div class="flex items-center gap-3">
         <button onclick="toggleSidebar()" title="사이드바 접기/펼치기"
-          class="rounded-lg border border-slate-700 hover:border-emerald-500 px-2.5 py-1 text-xs text-slate-300">
+          class="rounded-lg border border-neutral-700 hover:border-neutral-500 px-2.5 py-1 text-xs text-neutral-300">
           ◧
         </button>
         <h1 id="viewTitle" class="text-sm font-bold text-white">[Graph]</h1>
-        <span id="viewSub" class="text-xs text-slate-400 hidden sm:inline"></span>
+        <span id="viewSub" class="text-xs text-neutral-400 hidden sm:inline"></span>
       </div>
       <div class="flex items-center gap-2">
-        <button id="chatgptConnect" type="button" onclick="connectChatGPT()" class="rounded-lg border border-slate-700 px-3 py-1 text-xs text-slate-100">Continue with ChatGPT</button>
+        <button id="chatgptConnect" type="button" onclick="connectChatGPT()" class="rounded-lg border border-neutral-700 px-3 py-1 text-xs text-neutral-100">Continue with ChatGPT</button>
         <div id="headerActions" class="flex items-center gap-2"></div>
       </div>
     </header>
@@ -973,21 +974,21 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <div id="graphView" class="flex-1 relative">
         <svg id="graphSvg" class="w-full h-full"></svg>
         <div id="graphEmpty" class="hidden absolute inset-0 flex flex-col items-center justify-center text-center p-6 pointer-events-none">
-          <p class="text-base font-bold text-slate-200">아직 생성된 진로 그래프가 없습니다</p>
-          <p class="text-xs text-slate-400 mt-1.5 max-w-sm">
+          <p class="text-base font-bold text-neutral-200">아직 생성된 진로 그래프가 없습니다</p>
+          <p class="text-xs text-neutral-400 mt-1.5 max-w-sm">
             아래 입력창에 "국제통상전문가 되고파"처럼 계획을 입력하거나, 왼쪽 하단 '샘플 그래프 미리보기'를 눌러 UX를 바로 확인해 보세요.
           </p>
         </div>
         <!-- 그래프 노드 클릭 시 팝업 카드 -->
-        <div id="skillPopup" class="hidden absolute top-4 right-4 w-80 max-h-[70%] overflow-y-auto rounded-2xl bg-slate-900/95 border border-slate-700 p-4 shadow-2xl">
+        <div id="skillPopup" class="hidden absolute top-4 right-4 w-80 max-h-[70%] overflow-y-auto rounded-2xl bg-neutral-900/95 border border-neutral-700 p-4 shadow-2xl">
           <div class="flex justify-between items-start">
             <div>
               <span id="spCat" class="text-[10px] font-bold px-2 py-0.5 rounded-full"></span>
               <h3 id="spName" class="text-sm font-bold text-white mt-1.5"></h3>
             </div>
-            <button onclick="document.getElementById('skillPopup').classList.add('hidden')" class="text-xs text-slate-400">✕</button>
+            <button onclick="document.getElementById('skillPopup').classList.add('hidden')" class="text-xs text-neutral-400">✕</button>
           </div>
-          <p id="spDesc" class="text-xs text-slate-400 mt-1.5"></p>
+          <p id="spDesc" class="text-xs text-neutral-400 mt-1.5"></p>
           <div id="spCourses" class="mt-3 space-y-2"></div>
         </div>
       </div>
@@ -996,25 +997,25 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <div id="mineView" class="hidden flex-1 overflow-y-auto p-5 space-y-5 max-w-5xl w-full mx-auto"></div>
 
       <!-- 실시간 Codex 로그 바 -->
-      <div id="liveLogBar" class="hidden shrink-0 border-t border-slate-800 bg-slate-950 px-4 py-2.5">
+      <div id="liveLogBar" class="hidden shrink-0 border-t border-neutral-800 bg-neutral-950 px-4 py-2.5">
         <ol id="recommendationSteps" aria-label="추천 진행 단계" aria-live="polite" class="grid grid-cols-3 gap-2 mb-3"></ol>
         <div class="flex items-center justify-between text-xs">
-          <span class="font-bold text-emerald-400 animate-pulse" id="liveLogTitle">Codex 에이전트 실행 중...</span>
-          <button onclick="document.getElementById('liveLogPre').classList.toggle('hidden')" class="text-[11px] text-slate-400 underline">로그 펼치기/접기</button>
+          <span class="font-bold text-neutral-400 animate-pulse" id="liveLogTitle">Codex 에이전트 실행 중...</span>
+          <button onclick="document.getElementById('liveLogPre').classList.toggle('hidden')" class="text-[11px] text-neutral-400 underline">로그 펼치기/접기</button>
         </div>
-        <pre id="liveLogPre" class="mt-2 text-[11px] text-slate-400 font-mono max-h-32 overflow-y-auto whitespace-pre-wrap"></pre>
+        <pre id="liveLogPre" class="mt-2 text-[11px] text-neutral-400 font-mono max-h-32 overflow-y-auto whitespace-pre-wrap"></pre>
       </div>
     </main>
 
     <!-- 하단 고정 입력창 ("너의 계획을 알려줘") -->
-    <footer class="shrink-0 border-t border-slate-800 bg-slate-950/95 p-3">
+    <footer class="shrink-0 border-t border-neutral-800 bg-neutral-950/95 p-3">
       <div class="max-w-3xl mx-auto flex gap-2">
         <input id="planInput" type="text"
           placeholder="너의 계획을 알려줘"
           onkeydown="if(event.key==='Enter' && !event.isComposing) handleSend()"
-          class="flex-1 rounded-xl bg-slate-900 border border-slate-700 px-4 py-3 text-sm text-white placeholder-slate-500 focus:border-[#12b981] focus:outline-none" />
+          class="flex-1 rounded-xl bg-neutral-900 border border-neutral-700 px-4 py-3 text-sm text-white placeholder-neutral-500 focus:border-[#ffffff] focus:outline-none" />
         <button id="sendBtn" onclick="handleSend()"
-          class="rounded-xl bg-[#12b981] hover:bg-emerald-400 px-5 py-3 text-sm font-bold text-slate-950 disabled:opacity-40">
+          class="rounded-xl bg-[#ffffff] hover:bg-neutral-400 px-5 py-3 text-sm font-bold text-neutral-950 disabled:opacity-40">
           ↵
         </button>
       </div>
@@ -1023,54 +1024,54 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   <!-- 전공·학년 설정 모달 -->
   <div id="profileModal" role="dialog" aria-modal="true" aria-labelledby="profileTitle" class="hidden fixed inset-0 z-40 bg-black/70 flex items-center justify-center p-4">
-    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-5 space-y-4">
+    <div class="bg-neutral-900 border border-neutral-700 rounded-2xl max-w-md w-full p-5 space-y-4">
       <div class="flex justify-between items-center">
         <h3 id="profileTitle" class="text-sm font-bold text-white">내 정보</h3>
-        <button id="profileClose" onclick="closeProfileModal()" class="text-xs text-slate-400">닫기 ✕</button>
+        <button id="profileClose" onclick="closeProfileModal()" class="text-xs text-neutral-400">닫기 ✕</button>
       </div>
-      <p class="text-xs text-slate-400">전공과 학년을 바탕으로 수강 로드맵을 만들어요.</p>
+      <p class="text-xs text-neutral-400">전공과 학년을 바탕으로 수강 로드맵을 만들어요.</p>
       <div class="space-y-3">
         <div>
-          <label for="pMain" class="block text-xs text-slate-400 mb-1">본전공</label>
-          <select id="pMain" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm"></select>
+          <label for="pMain" class="block text-xs text-neutral-400 mb-1">본전공</label>
+          <select id="pMain" class="w-full rounded-lg bg-neutral-950 border border-neutral-700 px-3 py-2 text-sm"></select>
         </div>
         <div>
-          <label for="pDouble" class="block text-xs text-slate-400 mb-1">이중(부)전공 (선택)</label>
-          <select id="pDouble" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm"></select>
+          <label for="pDouble" class="block text-xs text-neutral-400 mb-1">이중(부)전공 (선택)</label>
+          <select id="pDouble" class="w-full rounded-lg bg-neutral-950 border border-neutral-700 px-3 py-2 text-sm"></select>
         </div>
         <div>
-          <label for="pGrade" class="block text-xs text-slate-400 mb-1">현재 학년</label>
-          <select id="pGrade" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm">
+          <label for="pGrade" class="block text-xs text-neutral-400 mb-1">현재 학년</label>
+          <select id="pGrade" class="w-full rounded-lg bg-neutral-950 border border-neutral-700 px-3 py-2 text-sm">
             <option value="">학년 선택</option><option>1학년</option><option>2학년</option><option>3학년</option><option>4학년</option>
           </select>
         </div>
       </div>
-      <p id="profileError" role="alert" class="hidden text-xs text-red-300"></p>
-      <button id="profileSave" onclick="saveProfile()" class="w-full rounded-xl bg-[#12b981] py-2.5 text-sm font-bold text-slate-950">저장</button>
+      <p id="profileError" role="alert" class="hidden text-xs text-neutral-300"></p>
+      <button id="profileSave" onclick="saveProfile()" class="w-full rounded-xl bg-[#ffffff] py-2.5 text-sm font-bold text-neutral-950">저장</button>
     </div>
   </div>
 
   <!-- 강의계획서 원문 모달 -->
   <div id="syllabusModal" class="hidden fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-2xl w-full max-h-[85vh] overflow-y-auto p-6">
+    <div class="bg-neutral-900 border border-neutral-700 rounded-2xl max-w-2xl w-full max-h-[85vh] overflow-y-auto p-6">
       <div class="flex justify-between items-start">
         <div>
           <h3 id="sTitle" class="text-lg font-bold text-white"></h3>
-          <p id="sSub" class="text-xs text-slate-400 mt-0.5"></p>
+          <p id="sSub" class="text-xs text-neutral-400 mt-0.5"></p>
         </div>
-        <button onclick="document.getElementById('syllabusModal').classList.add('hidden')" class="text-xs text-slate-400">닫기 ✕</button>
+        <button onclick="document.getElementById('syllabusModal').classList.add('hidden')" class="text-xs text-neutral-400">닫기 ✕</button>
       </div>
-      <div id="sNote" class="hidden mt-3 rounded-lg bg-amber-950/60 border border-amber-700/50 p-3 text-xs text-amber-200"></div>
+      <div id="sNote" class="hidden mt-3 rounded-lg bg-neutral-950/60 border border-neutral-700/50 p-3 text-xs text-neutral-200"></div>
       <div class="mt-4">
-        <h4 class="text-xs font-bold text-emerald-400">교과목 개요</h4>
-        <p id="sOverview" class="mt-1 text-sm text-slate-200 whitespace-pre-line leading-relaxed"></p>
+        <h4 class="text-xs font-bold text-neutral-400">교과목 개요</h4>
+        <p id="sOverview" class="mt-1 text-sm text-neutral-200 whitespace-pre-line leading-relaxed"></p>
       </div>
       <div class="mt-4">
-        <h4 class="text-xs font-bold text-emerald-400">주차별 강의 내용</h4>
-        <ul id="sWeekly" class="mt-1.5 space-y-1 text-xs text-slate-300"></ul>
+        <h4 class="text-xs font-bold text-neutral-400">주차별 강의 내용</h4>
+        <ul id="sWeekly" class="mt-1.5 space-y-1 text-xs text-neutral-300"></ul>
       </div>
       <div class="mt-5 text-right">
-        <a id="sLink" target="_blank" class="inline-block rounded-lg bg-[#12b981] px-4 py-2 text-xs font-bold text-slate-950">공식 강의계획서 열기 ↗</a>
+        <a id="sLink" target="_blank" class="inline-block rounded-lg bg-[#ffffff] px-4 py-2 text-xs font-bold text-neutral-950">공식 강의계획서 열기 ↗</a>
       </div>
     </div>
   </div>
@@ -1157,7 +1158,7 @@ function renderSidebar() {
 
   const navGraph = document.getElementById('nav-graph');
   navGraph.className = `w-full flex items-center justify-between rounded-xl px-3 py-2.5 text-sm font-semibold transition ${
-    CURRENT_VIEW === 'graph' ? 'bg-slate-800 text-white border border-slate-700' : 'text-slate-400 hover:bg-slate-900'
+    CURRENT_VIEW === 'graph' ? 'bg-neutral-800 text-white border border-neutral-700' : 'text-neutral-400 hover:bg-neutral-900'
   }`;
 
   const nav = document.getElementById('mineNav');
@@ -1165,14 +1166,14 @@ function renderSidebar() {
     const active = CURRENT_VIEW === m.id;
     return `
       <div class="group flex items-center justify-between rounded-xl px-3 py-2 cursor-pointer transition ${
-        active ? 'bg-slate-800 text-white border border-slate-700' : 'text-slate-400 hover:bg-slate-900'
+        active ? 'bg-neutral-800 text-white border border-neutral-700' : 'text-neutral-400 hover:bg-neutral-900'
       }" onclick="selectView('${m.id}')">
         <div class="min-w-0">
           <div class="text-xs font-bold">${esc(m.title)}</div>
-          <div class="text-[11px] truncate ${active ? 'text-emerald-400' : 'text-slate-500'}">${esc(m.career_goal)}</div>
+          <div class="text-[11px] truncate ${active ? 'text-neutral-400' : 'text-neutral-500'}">${esc(m.career_goal)}</div>
         </div>
         <button onclick="event.stopPropagation(); deleteMine('${m.id}')" title="삭제"
-          class="opacity-0 group-hover:opacity-100 text-[11px] text-slate-500 hover:text-red-400 px-1">✕</button>
+          class="opacity-0 group-hover:opacity-100 text-[11px] text-neutral-500 hover:text-neutral-400 px-1">✕</button>
       </div>
     `;
   }).join('');
@@ -1205,11 +1206,11 @@ function renderCurrentView() {
     mine.phase === 'ready' ? '추천 시작 가능' : (mine.phase === 'completed' ? '스킬 매칭 완료' : (mine.phase === 'failed' ? '작업 중단 · 다시 시도할 수 있어요' : 'Codex 처리 중...'));
 
   actions.innerHTML = mine.phase === 'completed' ? `
-    <div class="flex rounded-lg border border-slate-700 overflow-hidden text-xs">
-      <button onclick="MINE_DISPLAY_MODE='skills'; renderCurrentView()" class="px-2.5 py-1 ${MINE_DISPLAY_MODE==='skills'?'bg-emerald-500 text-slate-950 font-bold':'bg-slate-900 text-slate-300'}">역량별 보기</button>
-      <button onclick="MINE_DISPLAY_MODE='roadmap'; renderCurrentView()" class="px-2.5 py-1 ${MINE_DISPLAY_MODE==='roadmap'?'bg-emerald-500 text-slate-950 font-bold':'bg-slate-900 text-slate-300'}">난이도별 로드맵</button>
+    <div class="flex rounded-lg border border-neutral-700 overflow-hidden text-xs">
+      <button onclick="MINE_DISPLAY_MODE='skills'; renderCurrentView()" class="px-2.5 py-1 ${MINE_DISPLAY_MODE==='skills'?'bg-neutral-500 text-neutral-950 font-bold':'bg-neutral-900 text-neutral-300'}">역량별 보기</button>
+      <button onclick="MINE_DISPLAY_MODE='roadmap'; renderCurrentView()" class="px-2.5 py-1 ${MINE_DISPLAY_MODE==='roadmap'?'bg-neutral-500 text-neutral-950 font-bold':'bg-neutral-900 text-neutral-300'}">난이도별 로드맵</button>
     </div>
-    <a href="/api/mines/${mine.id}/export.csv" class="rounded-lg bg-slate-800 border border-slate-700 px-3 py-1 text-xs font-semibold text-emerald-400">CSV</a>
+    <a href="/api/mines/${mine.id}/export.csv" class="rounded-lg bg-neutral-800 border border-neutral-700 px-3 py-1 text-xs font-semibold text-neutral-400">CSV</a>
   ` : '';
 
   input.placeholder = '새로 추천받을 진로나 관심사를 입력해줘';
@@ -1218,9 +1219,9 @@ function renderCurrentView() {
 }
 
 function tierColor(tier) {
-  if (tier === '본전공') return 'bg-sky-950 text-sky-300 border-sky-800';
-  if (tier === '이중(부)전공') return 'bg-emerald-950 text-emerald-300 border-emerald-800';
-  return 'bg-amber-950 text-amber-300 border-amber-800';
+  if (tier === '본전공') return 'bg-neutral-950 text-neutral-300 border-neutral-800';
+  if (tier === '이중(부)전공') return 'bg-neutral-950 text-neutral-300 border-neutral-800';
+  return 'bg-neutral-950 text-neutral-300 border-neutral-800';
 }
 
 function renderMineDetail(mine) {
@@ -1232,16 +1233,16 @@ function renderMineDetail(mine) {
     if (msg.role === 'user') {
       html += `
         <div class="flex justify-end">
-          <div class="rounded-2xl rounded-tr-sm bg-slate-800 border border-slate-700 px-4 py-2.5 text-sm text-white max-w-xl">
+          <div class="rounded-2xl rounded-tr-sm bg-neutral-800 border border-neutral-700 px-4 py-2.5 text-sm text-white max-w-xl">
             ${esc(msg.text)}
           </div>
         </div>`;
     } else if (msg.type === 'questions') {
       html += `
-        <div class="rounded-2xl bg-slate-900/90 border border-slate-800 p-5 space-y-3">
-          <div class="text-xs font-semibold text-emerald-400">${esc(msg.intro || '진로 질문')}</div>
+        <div class="rounded-2xl bg-neutral-900/90 border border-neutral-800 p-5 space-y-3">
+          <div class="text-xs font-semibold text-neutral-400">${esc(msg.intro || '진로 질문')}</div>
           <div class="space-y-2.5">
-            ${(msg.questions || []).map(q => `<div class="rounded-xl bg-slate-950 border border-slate-800 px-4 py-3 text-sm text-slate-200">${esc(q)}</div>`).join('')}
+            ${(msg.questions || []).map(q => `<div class="rounded-xl bg-neutral-950 border border-neutral-800 px-4 py-3 text-sm text-neutral-200">${esc(q)}</div>`).join('')}
           </div>
         </div>`;
     }
@@ -1250,11 +1251,11 @@ function renderMineDetail(mine) {
   if (mine.phase === 'ready' || mine.phase === 'failed') {
     const ready = mine.phase === 'ready';
     html += `
-      <div class="rounded-2xl bg-red-950/40 border border-red-800/70 p-4 flex items-center justify-between gap-3">
+      <div class="rounded-2xl bg-neutral-950/40 border border-neutral-800/70 p-4 flex items-center justify-between gap-3">
         <div>
-          <div class="text-xs font-bold ${ready ? 'text-slate-200' : 'text-red-300'}">${ready ? '이 기록으로 추천을 시작할 수 있어요' : '작업이 중단되었습니다'}</div>
+          <div class="text-xs font-bold ${ready ? 'text-neutral-200' : 'text-neutral-300'}">${ready ? '이 기록으로 추천을 시작할 수 있어요' : '작업이 중단되었습니다'}</div>
         </div>
-        <button onclick="retryMine('${mine.id}')" class="shrink-0 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-3.5 py-2 text-xs font-bold text-slate-950">
+        <button onclick="retryMine('${mine.id}')" class="shrink-0 rounded-xl bg-neutral-500 hover:bg-neutral-400 px-3.5 py-2 text-xs font-bold text-neutral-950">
           ${ready ? '추천 시작' : '다시 시도'}
         </button>
       </div>`;
@@ -1272,7 +1273,7 @@ function renderMineDetail(mine) {
       ? `추천에 ${Math.floor(seconds / 60)}분 ${Math.round(seconds % 60)}초 걸렸어요` : '';
     html += `<div class="py-3">
       <h2 class="text-xl font-bold text-white">다른 전공에서 수업 ${courses.length}개를 찾았어요</h2>
-      ${duration ? `<p class="mt-2 text-xs text-slate-400">${esc(duration)}</p>` : ''}
+      ${duration ? `<p class="mt-2 text-xs text-neutral-400">${esc(duration)}</p>` : ''}
     </div>`;
     const groups = MINE_DISPLAY_MODE === 'skills'
       ? skills.map(skill => ({name: skill.name, courses: courses.filter(course =>
@@ -1285,37 +1286,37 @@ function renderMineDetail(mine) {
     };
     html += groups.filter(group => group.courses.length).map(group => `
       <section class="space-y-3">
-        <h3 class="text-sm font-semibold text-emerald-400">${esc(group.name)}</h3>
+        <h3 class="text-sm font-semibold text-neutral-400">${esc(group.name)}</h3>
         <div class="grid gap-3 md:grid-cols-2">${group.courses.map(course => `
-          <article class="rounded-2xl border border-slate-700 bg-slate-900 p-5">
+          <article class="rounded-2xl border border-neutral-700 bg-neutral-900 p-5">
             <div class="flex items-start justify-between gap-3">
               <h4 class="font-bold text-white">${esc(course.course_name)}</h4>
-              <span class="shrink-0 rounded-full bg-slate-800 px-2 py-1 text-xs text-emerald-300">${esc(course.stage || '미분류')}</span>
+              <span class="shrink-0 rounded-full bg-neutral-800 px-2 py-1 text-xs text-neutral-300">${esc(course.stage || '미분류')}</span>
             </div>
-            <p class="mt-2 text-xs text-slate-400">${esc(course.department)} · ${esc(course.credit || '-')}학점</p>
-            <p class="mt-4 text-sm leading-relaxed text-slate-200">${esc(shortReason(course))}</p>
+            <p class="mt-2 text-xs text-neutral-400">${esc(course.department)} · ${esc(course.credit || '-')}학점</p>
+            <p class="mt-4 text-sm leading-relaxed text-neutral-200">${esc(shortReason(course))}</p>
             <div class="mt-4 flex flex-wrap items-center gap-4 text-xs">
               <details class="w-full">
-                <summary class="cursor-pointer text-slate-300">추천 이유 더 보기</summary>
-                <div class="mt-3 space-y-2 text-slate-400">
+                <summary class="cursor-pointer text-neutral-300">추천 이유 더 보기</summary>
+                <div class="mt-3 space-y-2 text-neutral-400">
                   <p>${esc(course.rationale || '')}</p>
                   ${course.curriculum_difference ? `<p>새로 배우는 내용 · ${esc(course.curriculum_difference)}</p>` : ''}
                   ${course.stage_reason ? `<p>${esc(course.stage_reason)}</p>` : ''}
-                  ${course.caution ? `<p class="text-amber-300">신청 전에 확인해 주세요 · ${esc(course.caution)}</p>` : ''}
+                  ${course.caution ? `<p class="text-neutral-300">신청 전에 확인해 주세요 · ${esc(course.caution)}</p>` : ''}
                   ${course.alternatives?.length ? `<p>함께 살펴볼 수업 · ${course.alternatives.map(alt =>
                     `<button class="underline" data-code="${esc(alt.base_code)}" onclick="openSyllabus(this.dataset.code)">${esc(alt.course_name)}</button>`).join(' · ')}</p>` : ''}
                 </div>
               </details>
-              <button class="text-emerald-400 underline" data-code="${esc(course.base_code)}" onclick="openSyllabus(this.dataset.code)">강의계획서 보기</button>
+              <button class="text-neutral-400 underline" data-code="${esc(course.base_code)}" onclick="openSyllabus(this.dataset.code)">강의계획서 보기</button>
             </div>
           </article>`).join('')}</div>
       </section>`).join('');
-    html += `<details class="rounded-xl border border-slate-800 p-4 text-xs text-slate-400">
+    html += `<details class="rounded-xl border border-neutral-800 p-4 text-xs text-neutral-400">
       <summary class="cursor-pointer">어떤 자료로 추천했나요?</summary>
       <div class="mt-4 space-y-4">
         <p>${esc(mine.summary || '')}</p>
         ${(mine.learning_goals || []).map(goal => `<div>
-          <p class="font-semibold text-slate-300">${esc(goal.name)}</p>
+          <p class="font-semibold text-neutral-300">${esc(goal.name)}</p>
           <p class="mt-1">${esc(goal.connection || goal.concept || '')}</p>
           ${!goal.course_codes?.length ? '<p class="mt-1">아직 맞는 수업을 찾지 못했어요.</p>' : ''}
         </div>`).join('')}
@@ -1345,7 +1346,7 @@ function renderGraph() {
 
   const nodesMap = new Map();
   const links = [];
-  const mineColors = ['#12b981', '#f59e0b', '#38bdf8', '#a78bfa', '#fb7185'];
+  const mineColors = ['#ffffff', '#ffffff', '#ffffff', '#ffffff', '#ffffff'];
 
   mines.forEach((m, idx) => {
     const color = mineColors[idx % mineColors.length];
@@ -1373,7 +1374,7 @@ function renderGraph() {
           category: cat,
           label: sk.name,
           sub: `[${cat}]`,
-          color: cat === '하드스킬' ? '#34d399' : '#818cf8',
+          color: cat === '하드스킬' ? '#ffffff' : '#ffffff',
           radius: 11,
           description: sk.description || '',
           courses,
@@ -1402,7 +1403,7 @@ function renderGraph() {
     .force('collide', d3.forceCollide().radius(d => d.radius + 26));
 
   const link = g.append('g').selectAll('line').data(links).join('line')
-    .attr('stroke', '#334155').attr('stroke-width', 1.8).attr('stroke-opacity', 0.85);
+    .attr('stroke', '#ffffff').attr('stroke-width', 1.8).attr('stroke-opacity', 0.85);
 
   const node = g.append('g').selectAll('g').data(nodes).join('g')
     .style('cursor', 'pointer')
@@ -1418,7 +1419,7 @@ function renderGraph() {
 
   node.append('circle')
     .attr('r', d => d.radius)
-    .attr('fill', d => d.type === 'mine' ? '#0e172a' : d.color)
+    .attr('fill', d => d.type === 'mine' ? '#000000' : d.color)
     .attr('stroke', d => d.color)
     .attr('stroke-width', d => d.type === 'mine' ? 3 : 2);
 
@@ -1426,7 +1427,7 @@ function renderGraph() {
     .attr('class', 'node-label')
     .attr('dy', d => d.radius + 15)
     .attr('text-anchor', 'middle')
-    .attr('fill', '#f8fafc')
+    .attr('fill', '#ffffff')
     .attr('font-size', d => d.type === 'mine' ? '12px' : '11px')
     .attr('font-weight', d => d.type === 'mine' ? '700' : '500')
     .text(d => d.label);
@@ -1435,7 +1436,7 @@ function renderGraph() {
     .attr('class', 'node-label')
     .attr('dy', d => d.radius + 29)
     .attr('text-anchor', 'middle')
-    .attr('fill', d => d.type === 'mine' ? d.color : '#94a3b8')
+    .attr('fill', d => d.type === 'mine' ? d.color : '#ffffff')
     .attr('font-size', '10px')
     .text(d => d.sub);
 
@@ -1449,17 +1450,17 @@ function renderGraph() {
 function showSkillPopup(d) {
   document.getElementById('spCat').textContent = d.category;
   document.getElementById('spCat').className = `text-[10px] font-bold px-2 py-0.5 rounded-full ${
-    d.category === '하드스킬' ? 'bg-emerald-950 text-emerald-400' : 'bg-indigo-950 text-indigo-300'
+    d.category === '하드스킬' ? 'bg-neutral-950 text-neutral-400' : 'bg-neutral-950 text-neutral-300'
   }`;
   document.getElementById('spName').textContent = d.label;
   document.getElementById('spDesc').textContent = d.description || '';
   const list = document.getElementById('spCourses');
   list.innerHTML = (d.courses || []).map(c => `
-    <div onclick="openSyllabus(this.dataset.code)" data-code="${esc(c.base_code)}" class="cursor-pointer rounded-xl bg-slate-950 border border-slate-800 hover:border-emerald-500 p-2.5">
+    <div onclick="openSyllabus(this.dataset.code)" data-code="${esc(c.base_code)}" class="cursor-pointer rounded-xl bg-neutral-950 border border-neutral-800 hover:border-neutral-500 p-2.5">
       <div class="text-xs font-bold text-white">${esc(c.course_name)}</div>
-      <div class="text-[11px] text-slate-400 mt-0.5">${esc(c.department)} · ${esc(c.tier)} · ${esc(c.stage || '')}</div>
+      <div class="text-[11px] text-neutral-400 mt-0.5">${esc(c.department)} · ${esc(c.tier)} · ${esc(c.stage || '')}</div>
     </div>
-  `).join('') || '<div class="text-xs text-slate-500">연결된 과목이 아직 없습니다.</div>';
+  `).join('') || '<div class="text-xs text-neutral-500">연결된 과목이 아직 없습니다.</div>';
   document.getElementById('skillPopup').classList.remove('hidden');
 }
 
@@ -1475,12 +1476,12 @@ function renderJobBar() {
   document.getElementById('recommendationSteps').innerHTML = steps.map(([title, detail], index) => {
     const done = index < stage;
     const active = index === stage;
-    const color = done ? 'border-emerald-800 bg-emerald-950/40' :
-      active ? 'border-emerald-400 bg-slate-800' : 'border-slate-800 bg-slate-900';
+    const color = done ? 'border-neutral-800 bg-neutral-950/40' :
+      active ? 'border-neutral-400 bg-neutral-800' : 'border-neutral-800 bg-neutral-900';
     return `<li class="rounded-xl border p-3 ${color}" ${active ? 'aria-current="step"' : ''}>
-      <div class="text-xs font-semibold ${active ? 'text-emerald-300' : 'text-slate-300'}">
+      <div class="text-xs font-semibold ${active ? 'text-neutral-300' : 'text-neutral-300'}">
         <span class="${active && !job.error ? 'animate-pulse' : ''}">${done ? '✓' : active ? '●' : '○'}</span> ${title}
-      </div><p class="mt-1 text-xs text-slate-400">${detail}</p>
+      </div><p class="mt-1 text-xs text-neutral-400">${detail}</p>
     </li>`;
   }).join('');
   document.getElementById('sendBtn').disabled = !!job.running || !STATE.profile_configured;
@@ -1591,8 +1592,8 @@ async function openSyllabus(code) {
   else { note.classList.add('hidden'); }
   document.getElementById('sOverview').textContent = c.primary_overview || '등록된 개요가 없습니다.';
   document.getElementById('sWeekly').innerHTML = (c.primary_weekly || []).map(w =>
-    `<li class="border-b border-slate-800 py-1"><strong class="text-white">${esc(w.week)}주:</strong> ${esc(w.content)}</li>`
-  ).join('') || '<li class="text-slate-500">주차별 내용 미등록</li>';
+    `<li class="border-b border-neutral-800 py-1"><strong class="text-white">${esc(w.week)}주:</strong> ${esc(w.content)}</li>`
+  ).join('') || '<li class="text-neutral-500">주차별 내용 미등록</li>';
   document.getElementById('sLink').href = /^https?:\/\//i.test(c.primary_url || '') ? c.primary_url : '#';
   document.getElementById('syllabusModal').classList.remove('hidden');
 }
