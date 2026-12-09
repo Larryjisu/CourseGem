@@ -64,6 +64,7 @@ def serialized(handler):
 
 
 def run_codex(prompt, out_file, phase):
+    JOB_STATE["phase"] = phase
     executable = os.getenv("HUFS_CODEX")
     if not executable and os.name == "nt":
         npm_bin = Path(os.getenv("APPDATA", "")) / "npm" / "node_modules" / "@openai" / "codex" / "node_modules" / "@openai"
@@ -483,6 +484,7 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
 - 진로가 넓게 제시되면 실제 업무의 여러 영역을 고르게 다룬다. 관심사가 구체적이면 관련 업무에 우선순위를 주되, 그 일을 적용하는 데 필요한 인접 업무도 고려한다.
 
 [필수 절차]
+- 결과 설명은 추천 근거만 간결하게 작성한다. connection과 rationale에는 활용 한계나 다루지 않는 내용을 나열하지 마라. 수강 제한은 caution에 유지한다.
 - 이 추천의 목적은 본전공·이중전공 밖에서 진로에 새로운 지식과 관점을 더할 과목을 발견하는 것이다. 수집한 공고의 업무에서 필요한 지식 또는 업무 속 문제를 뽑고, 이를 다른 분야의 학문적 개념에 연결한 뒤 학습 목표와 검색어로 변환하라. 각 learning_goals에 need(필요 지식 또는 문제), concept(학문적 개념), connection(업무에서 활용할 상황)을 기록하라. 공고에서 읽은 업무와 여기서 추론한 연결을 구분하라. 익숙한 전공 과목의 번역명보다 새로운 방법·관점을 제공하는 후보를 우선하되 수업 근거가 없는 연결을 만들지 마라.
 - 과목 검색어에는 강의계획서에 나올 수업 활동, 분석 방법, 과제 또는 산출물을 넣어라. 예를 들어 '리서치 결과를 전달한다'는 업무는 '사례 분석 보고서 작성'이나 '팀 프로젝트 발표·토론'으로 찾는다. 분야가 과제의 적합성을 좌우하면 '시장조사 보고서 작성'처럼 주제도 함께 넣어라. 여러 활동이 필요하면 검색어를 나눠 같은 호출에 넣어라.
 - 과목을 고를 때는 먼저 각 목표에서 수업 근거가 가장 강한 과목 한 개씩을 확보하라. 그다음 목표에 도움이 되는 다른 방법, 기초, 실습을 제공할 때만 최대 두 과목을 더 골라라. 같은 내용을 가르치는 과목은 대체 과목으로 연결하라. 직접 후보가 없어도 수업 활동이 업무에 옮겨 쓰일 수 있으면 근거와 적용 범위를 설명하고, 확인된 근거가 약하면 비워라.
@@ -497,7 +499,7 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
 {{
   "summary": "희망 진로를 바탕으로 도출한 수강 전략 2~3문장",
   "job_sources": [{{"title": "실제 참고한 채용공고 제목", "url": "https://원문-링크", "basis": "본문|검색 결과 발췌"}}],
-  "learning_goals": [{{"need": "필요 지식 또는 업무 문제", "concept": "연결한 학문적 개념", "connection": "직무에서 활용할 상황과 적용 한계", "name": "학습 목표", "course_codes": ["해당 목표를 충족하는 최종 추천 과목 코드"]}}],
+  "learning_goals": [{{"need": "필요 지식 또는 업무 문제", "concept": "연결한 학문적 개념", "connection": "배우는 내용이 직무에 도움이 되는 이유 한 문장", "name": "학습 목표", "course_codes": ["해당 목표를 충족하는 최종 추천 과목 코드"]}}],
   "hard_skills": [
     {{
       "name": "스킬명 (예: 국제통상법·계약)",
@@ -976,6 +978,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
       <!-- 실시간 Codex 로그 바 -->
       <div id="liveLogBar" class="hidden shrink-0 border-t border-slate-800 bg-slate-950 px-4 py-2.5">
+        <ol id="recommendationSteps" aria-label="추천 진행 단계" aria-live="polite" class="grid grid-cols-3 gap-2 mb-3"></ol>
         <div class="flex items-center justify-between text-xs">
           <span class="font-bold text-emerald-400 animate-pulse" id="liveLogTitle">Codex 에이전트 실행 중...</span>
           <button onclick="document.getElementById('liveLogPre').classList.toggle('hidden')" class="text-[11px] text-slate-400 underline">로그 펼치기/접기</button>
@@ -1263,7 +1266,7 @@ function renderMineDetail(mine) {
                 <div class="mt-1">${esc(goal.name)} · ${goal.course_codes.map(code => courseByCode.get(code))
                 .filter(Boolean).map(course => `<button class="underline" data-code="${esc(course.base_code)}" onclick="openSyllabus(this.dataset.code)">${esc(course.course_name)}</button>`)
                 .join(' · ') || '근거가 확인된 추천 과목 없음'}</div>
-                ${goal.connection ? `<div class="mt-1 text-slate-400">활용 · ${esc(goal.connection)}</div>` : ''}</li>
+                ${goal.connection ? `<div class="mt-1 text-slate-400">추천 근거 · ${esc(goal.connection)}</div>` : ''}</li>
             `).join('')}</ul>
           </div>` : ''}
         ${mine.job_sources?.length ? `
@@ -1511,6 +1514,23 @@ function showSkillPopup(d) {
 function renderJobBar() {
   const bar = document.getElementById('liveLogBar');
   const job = STATE.job || {};
+  const stage = job.phase === 'collecting_jobs' ? 0 : 1;
+  const steps = [
+    ['채용공고 확인', '담당업무와 요구 지식을 읽어요'],
+    ['과목 탐색·검토', '다른 분야와 연결하고 수업 근거를 확인해요'],
+    ['추천 완성', '난이도별 로드맵을 보여드려요']
+  ];
+  document.getElementById('recommendationSteps').innerHTML = steps.map(([title, detail], index) => {
+    const done = index < stage;
+    const active = index === stage;
+    const color = done ? 'border-emerald-800 bg-emerald-950/40' :
+      active ? 'border-emerald-400 bg-slate-800' : 'border-slate-800 bg-slate-900';
+    return `<li class="rounded-xl border p-3 ${color}" ${active ? 'aria-current="step"' : ''}>
+      <div class="text-xs font-semibold ${active ? 'text-emerald-300' : 'text-slate-300'}">
+        <span class="${active && !job.error ? 'animate-pulse' : ''}">${done ? '✓' : active ? '●' : '○'}</span> ${title}
+      </div><p class="mt-1 text-xs text-slate-400">${detail}</p>
+    </li>`;
+  }).join('');
   document.getElementById('sendBtn').disabled = !!job.running || !STATE.profile_configured;
 
   if (job.running || job.error) {
@@ -1518,7 +1538,7 @@ function renderJobBar() {
     const sec = job.elapsed_sec != null ? ` (${Math.floor(job.elapsed_sec)}초 경과)` : '';
     document.getElementById('liveLogTitle').textContent = job.error
       ? `오류: ${job.error}`
-      : `Codex가 진로를 분석하고 강의계획서를 검토하고 있습니다...${sec}`;
+      : `${stage === 0 ? '채용공고에서 담당업무를 확인하고 있어요' : '진로와 연결되는 과목을 검토하고 있어요'}${sec}`;
     const pre = document.getElementById('liveLogPre');
     pre.textContent = (job.logs || []).join('\n');
     pre.scrollTop = pre.scrollHeight;
