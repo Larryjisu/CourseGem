@@ -446,16 +446,16 @@ JSON 객체만 출력한다.
     return postings
 
 
-def selected_major_curriculum(profile: dict[str, Any]) -> list[dict[str, Any]]:
-    """Provide every selected-major course, including its available syllabus topics."""
-    return [
-        {"code": code, "name": course["course_name"], "department": course["department"],
-         "overview": course.get("primary_overview") or "",
-         "weeks": [week.get("content") or "" for week in course.get("primary_weekly", [])]}
-        for code, course in COURSE_BY_CODE.items()
+def selected_major_titles(profile: dict[str, Any]) -> list[str]:
+    return sorted({
+        course["course_name"] for course in COURSE_BY_CODE.values()
         if course.get("is_active", True) and course.get("group_type", 0) == 0
         and course_tier(profile["main_major"], profile.get("double_major"), course["department"]) != "타전공"
-    ]
+    })
+
+
+def normalized_course_title(title: str) -> str:
+    return re.sub(r"[\W\d_]+", "", title.casefold(), flags=re.UNICODE)
 
 
 def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
@@ -493,9 +493,10 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
 - 현재 학년: {profile['current_grade']}
 - 학생이 입력한 희망 진로: {json.dumps(career, ensure_ascii=False)}{prior_answers}
 - 추천 범위: 본전공과 이중(부)전공의 전공과목을 제외하고 타전공과 교양에서 추천한다. 위 두 전공을 검색 도구에 그대로 전달하라.
-- 아래는 학생이 선택한 전공들의 전체 개설 과목과 강의계획서 내용이다. 모든 과목의 주제·방법·실습을 먼저 파악하여 학생 전공에서 이미 제공하는 학습 범위를 판단하라.
-{json.dumps(selected_major_curriculum(profile), ensure_ascii=False, separators=(',', ':'))}
-- 타전공 후보라도 위 전공 과목과 핵심 학습 목표·방법·실습의 상당 부분이 겹치면 추천을 금지한다. 번역명이나 학과 차이는 새로운 학습의 근거가 아니다. 예를 들어 데이터 분석과 계량경제학은 이름만 보고 구분하지 말고 회귀·통계·자료 분석 실습의 중복을 비교하라. 특정 분야 사례나 사용 언어만 바뀌는 것은 충분한 차이가 아니다. 새로운 방법이나 실습이 핵심인 경우에만 추천하고 curriculum_difference에 기존 전공 과목과 비교한 새로운 학습 내용을 구체적으로 남겨라. 수업 정보가 부족해서 차이를 확인할 수 없으면 추천하지 마라.
+- 선택 전공의 과목명 목록:
+{json.dumps(selected_major_titles(profile), ensure_ascii=False)}
+- 위 목록과 이름이 같거나 유사한 과목은 추천하지 마라. 띄어쓰기·숫자·괄호 차이와 한영 번역명이 같은 제목은 유사한 이름으로 판별하라. 제목이 다른 과목은 수업 내용이 겹친다는 이유로 제외하지 마라.
+
 - 진로가 넓게 제시되면 실제 업무의 여러 영역을 고르게 다룬다. 관심사가 구체적이면 관련 업무에 우선순위를 주되, 그 일을 적용하는 데 필요한 인접 업무도 고려한다.
 
 [필수 절차]
@@ -531,7 +532,6 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
           "stage": "입문|심화|실전",
           "stage_reason": "이 난이도에 배치한 강의계획서 근거",
           "short_reason": "이 수업이 도움이 되는 이유를 쉬운 해요체 한 문장, 70자 이내",
-          "curriculum_difference": "학생 전공의 어떤 과목과 비교했으며 무엇을 새로 배우는지",
           "rationale": "강의계획서 근거를 쉬운 해요체 두 문장 이내",
           "related_skills": ["이 과목과 연결된 다른 역량 이름"],
           "alternative_codes": ["동일한 내용을 배우는 대체 과목 코드"],
@@ -582,8 +582,9 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
                     for item in (skill.get("courses") or [])
                     if isinstance(item, dict) and isinstance(item.get("base_code"), str)
                     and is_other_major_course(item["base_code"], profile)
-                    and isinstance(item.get("curriculum_difference"), str)
-                    and item["curriculum_difference"].strip()
+                    and normalized_course_title(COURSE_BY_CODE[item["base_code"]]["course_name"]) not in {
+                        normalized_course_title(title) for title in selected_major_titles(profile)
+                    }
                 ]}
                 for skill in (skills if isinstance(skills, list) else [])
                 if isinstance(skill, dict) and isinstance(skill.get("name"), str)
@@ -1318,7 +1319,6 @@ function renderMineDetail(mine) {
                 <summary class="cursor-pointer text-neutral-300">추천 이유 더 보기</summary>
                 <div class="mt-3 space-y-2 text-neutral-400">
                   <p>${esc(course.rationale || '')}</p>
-                  ${course.curriculum_difference ? `<p>새로 배우는 내용 · ${esc(course.curriculum_difference)}</p>` : ''}
                   ${course.stage_reason ? `<p>${esc(course.stage_reason)}</p>` : ''}
                   ${course.caution ? `<p class="text-neutral-300">신청 전에 확인해 주세요 · ${esc(course.caution)}</p>` : ''}
                   ${course.alternatives?.length ? `<p>함께 살펴볼 수업 · ${course.alternatives.map(alt =>
