@@ -239,7 +239,7 @@ def validated_job_sources(items: Any) -> list[dict[str, str]]:
 
 
 def merge_recommended_courses(result: dict[str, Any]) -> dict[str, str]:
-    """Keep one card per course or substantially identical syllabus."""
+    """Keep one card per course and preserve its equivalent alternatives."""
     representatives = []
     aliases = {}
     for key in ("hard_skills", "soft_skills"):
@@ -247,6 +247,12 @@ def merge_recommended_courses(result: dict[str, Any]) -> dict[str, str]:
             unique = []
             for course in skill.get("courses", []):
                 code = course["base_code"]
+                alternatives = course.get("alternative_codes")
+                course["alternative_codes"] = list(dict.fromkeys(
+                    alt for alt in (alternatives if isinstance(alternatives, list) else [])
+                    if isinstance(alt, str) and alt != code and alt in COURSE_BY_CODE
+                    and COURSE_BY_CODE[alt].get("is_active", True)
+                ))
                 syllabus = COURSE_BY_CODE.get(code, {})
                 weeks = {
                     re.sub(r"[^\w]", "", entry["content"].casefold())
@@ -257,10 +263,15 @@ def merge_recommended_courses(result: dict[str, Any]) -> dict[str, str]:
                     same_code = code == existing["base_code"]
                     shared = len(weeks & existing_weeks)
                     same_content = shared >= 5 and shared >= 0.85 * max(len(weeks), len(existing_weeks))
-                    if same_code or same_content:
+                    equivalent = code in existing["alternative_codes"] or existing["base_code"] in course["alternative_codes"]
+                    if same_code or same_content or equivalent:
                         existing["related_skills"] = list(dict.fromkeys([
                             *existing["related_skills"], skill["name"], *course.get("related_skills", []),
                         ]))
+                        existing["alternative_codes"] = list(dict.fromkeys(
+                            alt for alt in [*existing["alternative_codes"], code, *course["alternative_codes"]]
+                            if alt != existing["base_code"]
+                        ))
                         aliases[code] = existing["base_code"]
                         break
                 else:
@@ -271,6 +282,15 @@ def merge_recommended_courses(result: dict[str, Any]) -> dict[str, str]:
                     representatives.append((course, weeks))
                     unique.append(course)
             skill["courses"] = unique
+    for course, _ in representatives:
+        course["alternative_codes"] = [
+            code for code in course["alternative_codes"] if aliases.get(code, None) != code
+        ]
+        course["alternatives"] = [
+            {"base_code": code, "course_name": COURSE_BY_CODE[code]["course_name"],
+             "department": COURSE_BY_CODE[code]["department"]}
+            for code in course["alternative_codes"]
+        ]
     return aliases
 
 
@@ -452,7 +472,7 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
 1. 답변에 업무가 구체적으로 드러나면 그 내용을 바로 분석하라. 회사나 최신 정보가 중요하거나 담당업무를 파악하기 어려울 때만 전체 진로를 한 검색어로 공개 웹에서 한 번 검색하라. 사이트를 고정하지 마라. 같은 검색 결과에서 직무가 가까운 공고 본문을 기본 {DEFAULT_JOB_SOURCES}개까지 열어라. 중복, 본문 접근 불가, 담당업무 누락으로 쓸 수 없는 공고가 있으면 같은 결과에서 해당 수만큼 보충하되, 열려고 시도한 공고가 총 {MAX_JOB_SOURCES}개에 도달하거나 유효한 공고가 {DEFAULT_JOB_SOURCES}개 모이면 멈춰라. 검색 결과가 부족하면 확보한 근거로 진행하라. 실제 참고한 담당업무 본문이 있는 공고만 job_sources에 제목과 원문 URL을 기록하라. 참고한 공고가 없으면 빈 배열로 둔다.
    역량을 도출하면서 반복해서 확인되는 업무에 우선순위를 두고, 한 공고에서만 확인한 업무를 언급할 때는 해당 공고의 사례로 표현하라. 업무 일치 여부를 확인하는 별도 검색이나 도구 호출은 하지 마라. 학생의 답변과 실제 담당업무를 바탕으로 하드·소프트를 합쳐 핵심 역량은 기본 {DEFAULT_SKILL_COUNT}개, 최대 {MAX_SKILL_COUNT}개로 도출하라. 다른 업무를 수행하는 데 필요하거나 추천할 과목이 달라질 때만 역량을 추가하라. 유형별 개수를 강제하지 말고 유사한 역량은 합쳐라.
 2. 직무에서 실제로 하는 일과 내리는 결정을 먼저 파악하라. 그 일을 수행하는 데 필요한 기초 지식, 분석·수행 방법, 직무 분야 지식, 결과 적용 중 관련 있는 내용을 서로 다른 학습 목표로 나눠라. 화면에 표시하는 역량 수는 유지하되, 학습 목표는 4~6개를 권장하며 필요에 따라 조정하라. 검색어 하나에 학습 목표 하나의 구체적인 강의 주제만 담아 `skill_queries` 한 배열로 `find_courses_with_evidence`를 정확히 한 번 호출하라. 앱에서 받은 전공명을 그대로 사용하며, 학과명이 없거나 불확실할 때만 `list_departments`를 호출하라.
-3. `syllabuses`에서 근거가 확인되는 과목으로 핵심 학습 목표를 먼저 두루 충족시켜라. 이후에 다른 내용을 배우는 과목을 필요할 때만 추가하라. 같은 코드는 한 번만 출력하고 관련 역량을 related_skills에 함께 넣어라. 코드나 이름이 달라도 배우는 내용이 겹치면 수강 가능성과 현재 학년을 고려해 하나만 선택하라. 순서대로 들을 근거가 있고 배우는 내용이 다른 경우에만 입문과 심화를 모두 추천하라. 근거는 개요나 주차별 내용에서 짧게 작성하라. 검색한 목표 각각을 learning_goals에 기록하고, 근거가 있는 추천 과목이 없으면 course_codes를 빈 배열로 둬라.
+3. 각 학습 목표의 후보를 고르기 전에 `syllabuses`의 과목 제목을 모두 읽고 같은 주제를 가리키는 제목을 식별하라. 한·영 번역명, 띄어쓰기, 숫자·괄호, 'Introduction to', '개론', '입문'은 비교의 단서로 사용하라. 예를 들어 계량경제학(1), 계량경제학, Introduction to Econometrics는 코드나 학과가 달라도 함께 비교해야 한다. 개요와 주차별 내용이 같은 핵심 내용을 가르치면 하나만 대표로 고르고, 같은 목표에서 서로 대체할 수 있는 나머지 과목 코드는 대표의 alternative_codes에 넣어라. 제목이 비슷해도 심화 주제나 선후수강 근거가 구체적으로 다르면 별개로 선택할 수 있다. 대표는 학습 목표와의 관련성, 수강 조건, 학생 수준을 기준으로 고른다. 전체 목록에서 대체 과목은 추천 수에 넣지 말고 대표 코드만 learning_goals에 넣어라. 같은 대표가 여러 역량에 맞으면 related_skills에 기록하라. 근거가 있는 과목으로 핵심 학습 목표를 두루 충족시키고, 근거가 없는 목표는 course_codes를 빈 배열로 남겨라.
 최종 응답으로 아래 형식의 JSON만 출력하라.
 
 {{
@@ -474,6 +494,7 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
           "stage": "입문|심화|실전",
           "rationale": "강의계획서 원문 기반 추천 이유 1~2문장",
           "related_skills": ["이 과목과 연결된 다른 역량 이름"],
+          "alternative_codes": ["동일한 내용을 배우는 대체 과목 코드"],
           "caution": "수강제한 비고 (없으면 빈 문자열)"
         }}
       ]
@@ -1269,6 +1290,10 @@ function renderMineDetail(mine) {
                     <div class="mt-1 text-[11px] text-slate-400">${esc(c.department)} · ${esc(c.grade || '-')}학년 · ${esc(c.credit || '-')}학점 · <span class="text-emerald-400">${esc(c.stage || '')}</span></div>
                     <p class="mt-1.5 text-xs text-slate-300 leading-relaxed">${esc(c.rationale || '')}</p>
                     ${c.related_skills?.length > 1 ? `<p class="mt-1 text-xs text-slate-400">관련 역량 · ${esc(c.related_skills.join(' · '))}</p>` : ''}
+                    ${c.alternatives?.length ? `<div class="mt-1 text-xs text-slate-400">대체 과목 · ${c.alternatives
+                      .map(alt => `<button type="button" class="underline" data-code="${esc(alt.base_code)}"
+                        onclick="event.stopPropagation(); openSyllabus(this.dataset.code)">${esc(alt.course_name)} (${esc(alt.department)})</button>`)
+                      .join(' · ')}</div>` : ''}
                     ${c.caution ? `<p class="mt-1 text-[11px] text-amber-300">⚠ ${esc(c.caution)}</p>` : ''}
                   </div>
                 `).join('') || `<div class="text-xs text-slate-500">${allCourses
