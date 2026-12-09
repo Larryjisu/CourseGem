@@ -49,7 +49,7 @@ internal static class Program
         }
         catch (Exception error)
         {
-            MessageBox.Show(error.Message, "HUFS Curator", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(error.Message, "CourseGem", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
     }

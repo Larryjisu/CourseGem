@@ -38,7 +38,7 @@ with open(INDEX_FILE, "r", encoding="utf-8") as f:
 DEPARTMENTS: list[str] = META.get("departments", [])
 COURSE_BY_CODE: dict[str, dict[str, Any]] = {c["base_code"]: c for c in META.get("courses", [])}
 
-app = FastAPI(title="HUFS 전공 큐레이터 로컬 앱")
+app = FastAPI(title="CourseGem")
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 app.mount("/assets", StaticFiles(directory=BASE_DIR / "assets"), name="assets")
 STORE_LOCK = threading.RLock()
@@ -904,7 +904,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>HUFS Curator</title>
+  <title>CourseGem</title>
   <meta name="theme-color" content="#0e172a" />
   <meta name="color-scheme" content="dark" />
   <script src="/assets/tailwind.js"></script>
@@ -921,7 +921,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <aside id="sidebar" class="w-64 shrink-0 bg-slate-950 border-r border-slate-800 flex flex-col transition-all duration-200">
     <div class="p-4 border-b border-slate-800 flex items-center justify-between">
       <div>
-        <div class="text-sm font-bold text-white tracking-tight">HUFS Curator</div>
+        <div class="text-sm font-bold text-white tracking-tight">CourseGem</div>
         <div class="text-[11px] text-emerald-400">Local Codex Agent</div>
       </div>
       <button onclick="openProfileModal()" title="전공·학년 설정"
