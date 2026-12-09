@@ -22,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi import Request
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, HttpUrl, ValidationError
 
 BASE_DIR = Path(__file__).resolve().parent
 INDEX_FILE = BASE_DIR / "data" / "index" / "courses_clean.json"
@@ -196,6 +196,7 @@ JOB_STATE: dict[str, Any] = {
 MAX_QUESTIONS = 3
 DEFAULT_SKILL_COUNT = 3
 MAX_SKILL_COUNT = 5
+MAX_JOB_SOURCES = 5
 
 
 def has_indexed_courses(result: dict[str, Any]) -> bool:
@@ -209,6 +210,30 @@ def has_indexed_courses(result: dict[str, Any]) -> bool:
         if isinstance(skill, dict)
         for course in (skill.get("courses") or [])
     )
+
+
+def validated_job_sources(items: Any) -> list[dict[str, str]]:
+    if items is None:
+        return []
+    if not isinstance(items, list):
+        raise RuntimeError("채용공고 출처를 확인할 수 없습니다.")
+    sources = {}
+    for item in items:
+        title = item.get("title") if isinstance(item, dict) else None
+        url = item.get("url") if isinstance(item, dict) else None
+        if not isinstance(title, str) or not title.strip() or not isinstance(url, str):
+            raise RuntimeError("채용공고 제목이나 원문 링크가 올바르지 않습니다.")
+        try:
+            link = HttpUrl(url)
+        except ValidationError as error:
+            raise RuntimeError("채용공고 원문 링크가 올바르지 않습니다.") from error
+        if link.username or link.password:
+            raise RuntimeError("채용공고 원문 링크가 올바르지 않습니다.")
+        normalized = str(link).split("#", 1)[0]
+        sources.setdefault(normalized, {"title": title.strip(), "url": normalized})
+    if len(sources) > MAX_JOB_SOURCES:
+        raise RuntimeError(f"참고한 채용공고는 최대 {MAX_JOB_SOURCES}개까지 저장할 수 있습니다. 다시 시도해 주세요.")
+    return list(sources.values())
 
 
 def load_store() -> dict[str, Any]:
@@ -384,13 +409,14 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
 {json.dumps(transcript, ensure_ascii=False)}
 
 [필수 절차]
-1. 답변에 업무가 구체적으로 드러나면 그 내용을 바로 분석하라. 회사나 최신 정보가 중요하거나 담당업무를 파악하기 어려울 때만 전체 진로를 대상으로 웹 검색을 한 번 수행하라. 검색할 사이트를 고정하지 마라. 학생의 답변과 실제 담당업무를 바탕으로 하드·소프트를 합쳐 핵심 역량은 기본 {DEFAULT_SKILL_COUNT}개, 최대 {MAX_SKILL_COUNT}개로 도출하라. 다른 업무를 수행하는 데 필요하거나 추천할 과목이 달라질 때만 역량을 추가하라. 유형별 개수를 강제하지 말고 유사한 역량은 합쳐라.
+1. 답변에 업무가 구체적으로 드러나면 그 내용을 바로 분석하라. 회사나 최신 정보가 중요하거나 담당업무를 파악하기 어려울 때만 전체 진로를 대상으로 웹 검색을 한 번 수행하라. 검색할 사이트를 고정하지 마라. 직접 열거나 근거로 쓰는 서로 다른 채용공고는 모두 합쳐 최대 {MAX_JOB_SOURCES}개로 제한하라. 본문에 담당업무가 있는 공고만 쓰고, 같은 공고를 여러 사이트에서 발견했으면 하나로 센다. 실제 참고한 공고는 job_sources에 제목과 원문 URL을 기록하고, 참고한 공고가 없으면 빈 배열로 둔다. 학생의 답변과 실제 담당업무를 바탕으로 하드·소프트를 합쳐 핵심 역량은 기본 {DEFAULT_SKILL_COUNT}개, 최대 {MAX_SKILL_COUNT}개로 도출하라. 다른 업무를 수행하는 데 필요하거나 추천할 과목이 달라질 때만 역량을 추가하라. 유형별 개수를 강제하지 말고 유사한 역량은 합쳐라.
 2. 하드·소프트 스킬의 학문 키워드를 한 배열에 담고 `find_courses_with_evidence`를 정확히 한 번 호출하라. 앱에서 받은 전공명을 그대로 사용하며, 학과명이 없거나 불확실할 때만 `list_departments`를 호출하라.
 3. 한 응답에 담긴 스킬별 후보와 강의계획서 근거를 검토한 뒤 최종 추천을 작성하라. `syllabuses`에서 내용이 확인되는 과목만 추천하라. 8~12개를 목표로 하되 근거가 부족하면 더 적게 추천하라. 근거는 확인된 개요나 주차별 내용으로 짧게 작성하라.
 최종 응답으로 아래 형식의 JSON만 출력하라.
 
 {{
   "summary": "1Q~3Q 답변을 바탕으로 도출한 수강 전략 2~3문장",
+  "job_sources": [{{"title": "실제 참고한 채용공고 제목", "url": "https://원문-링크"}}],
   "hard_skills": [
     {{
       "name": "스킬명 (예: 국제통상법·계약)",
@@ -441,6 +467,7 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
         skill_count = len(parsed["hard_skills"]) + len(parsed["soft_skills"])
         if skill_count > MAX_SKILL_COUNT:
             raise RuntimeError(f"추천 역량이 한도인 {MAX_SKILL_COUNT}개를 초과했습니다. 기존 답변으로 다시 시도할 수 있습니다.")
+        job_sources = validated_job_sources(parsed.get("job_sources"))
         if not has_indexed_courses(parsed):
             raise RuntimeError("강의계획서에서 확인할 수 있는 과목을 찾지 못했습니다. 답변은 저장되었으며 과목 검색을 다시 시도할 수 있습니다.")
 
@@ -450,6 +477,7 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
                 if m["id"] == mine_id:
                     m["phase"] = "completed"
                     m["summary"] = parsed.get("summary", "")
+                    m["job_sources"] = job_sources
                     m["timing_summary"] = next(
                         (line for line in reversed(JOB_STATE["logs"]) if line.startswith(RecommendationTiming.prefix)),
                         "",
@@ -1139,6 +1167,15 @@ function renderMineDetail(mine) {
         <div class="text-xs font-bold text-emerald-400">답변을 바탕으로 만든 추천 전략</div>
         <p class="mt-1.5 text-sm text-slate-200 leading-relaxed">${esc(mine.summary || '')}</p>
         ${mine.timing_summary ? `<p class="mt-2 text-xs text-slate-400">${esc(mine.timing_summary)}</p>` : ''}
+        ${mine.job_sources?.length ? `
+          <details class="mt-2 text-xs text-slate-300">
+            <summary>참고한 채용공고 ${mine.job_sources.length}개</summary>
+            <ul class="mt-2 space-y-1">
+              ${mine.job_sources.filter(source => /^https?:\/\//i.test(source.url)).map(source =>
+                `<li><a href="${esc(source.url)}" target="_blank" rel="noopener noreferrer" class="underline">${esc(source.title)}</a></li>`
+              ).join('')}
+            </ul>
+          </details>` : ''}
       </div>`;
 
     if (MINE_DISPLAY_MODE === 'skills') {
