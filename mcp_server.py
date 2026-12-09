@@ -317,6 +317,59 @@ def get_course_syllabuses(base_codes: list[str]) -> dict[str, Any]:
     return {"count": len(syllabuses), "syllabuses": syllabuses}
 
 
+@mcp.tool(annotations=READ_ONLY)
+def find_courses_with_evidence(
+    skill_queries: list[str],
+    main_major: str,
+    double_major: str | None = None,
+    include_ge: bool = False,
+) -> dict[str, Any]:
+    """스킬 전체를 한 번에 검색하고, 후보별 강의계획서 근거를 함께 반환합니다.
+
+    각 스킬의 학문 키워드를 skill_queries에 하나씩 전달하세요.
+    results는 스킬별 후보 코드와 전공 구분, syllabuses는 중복 제거된 최대 12개 과목의 근거입니다.
+    주차 내용은 검색 키워드에 관련된 발췌입니다. 반환 범위를 넘겨 추론하지 마세요.
+    """
+    groups = search_courses_by_skills(skill_queries, main_major, double_major, include_ge)["results"]
+    ranked_groups = []
+    for group in groups:
+        courses = group["courses"]
+        other = next((i for i, course in enumerate(courses) if course["tier"] == "타전공"), None)
+        if other is not None and other > 1:
+            courses = [courses[0], courses[other], *courses[1:other], *courses[other + 1:]]
+        ranked_groups.append(courses)
+
+    selected = {}
+    for rank in range(5):
+        for courses in ranked_groups:
+            if rank < len(courses) and len(selected) < 12:
+                selected.setdefault(courses[rank]["base_code"], set())
+
+    results = []
+    for group in groups:
+        query = group["query"]
+        terms = set(get_index()._tokenize(query))
+        courses = []
+        for course in group["courses"]:
+            code = course["base_code"]
+            if code in selected:
+                courses.append({"base_code": code, "tier": course["tier"]})
+                selected[code].update(terms)
+        results.append({"query": query, "courses": courses})
+
+    syllabuses = get_course_syllabuses(list(selected))["syllabuses"] if selected else []
+    for course in syllabuses:
+        terms = selected[course["base_code"]]
+        weeks = course["primary_weekly"]
+        best_weeks = sorted(
+            enumerate(weeks),
+            key=lambda pair: sum(term in pair[1]["content"].casefold() for term in terms),
+            reverse=True,
+        )[:4]
+        course["primary_weekly"] = [week for _, week in sorted(best_weeks)]
+    return {"results": results, "syllabuses": syllabuses}
+
+
 @mcp.tool()
 def export_roadmap_csv(roadmap_items: list[dict[str, Any]], filename: str = "hufs_roadmap.csv") -> dict[str, Any]:
     """
@@ -358,8 +411,8 @@ def curate_career_roadmap(
 
 [실행 절차]
 1. **직무 역량 분해 (웹서칭 활용):** 웹 검색이 가능하면 희망 진로 전체에 대해 최신 채용 공고와 직무 요건을 한 번에 검색하여 '{career_goal}'에 필요한 핵심 역량을 하드·소프트 합산 기본 3개, 최대 5개로 정의하세요. 다른 업무에 필요하거나 연결할 과목이 달라질 때만 역량을 추가하세요. 하드·소프트의 비율은 실제 업무를 따르세요.
-2. **전체 스킬 일괄 검색:** 학과명을 확인한 뒤, 스킬별 검색어를 하나의 배열로 묶어 `search_courses_by_skills`를 한 번만 호출하세요. 반환되는 타전공 후보도 함께 검토하세요.
-3. **강의계획서 원문 검증:** 최종 추천 후보 과목 코드를 최대 12개까지 배열에 넣어 `get_course_syllabuses`를 한 번만 호출하고 개요·주차별 발췌·수강 비고를 확인하세요. 강의계획서에 없는 주차나 내용은 절대 지어내지 마세요.
+2. **과목 검색과 근거 조회:** 학과명을 확인한 뒤, 스킬별 검색어를 하나의 배열로 묶어 `find_courses_with_evidence`를 한 번만 호출하세요.
+3. **추천 근거 확인:** 반환된 타전공 후보, 개요·주차별 발췌·수강 비고를 검토하세요. 확인할 수 있는 근거가 있는 과목만 선정하세요.
 4. **난도·학년별 로드맵 작성:**
    - **① 스킬-과목 매핑 표** (하드/소프트 스킬별로 어떤 과목이 어떤 주차 내용으로 연결되는지 원문 인용)
    - **② 단계별 수강 로드맵** (입문/기초 1~2학년 → 심화/전공 2~3학년 → 실전/세미나 3~4학년 순, 학생의 현재 학년 '{current_grade}' 기준으로 앞으로 들을 순서 제안)

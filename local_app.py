@@ -14,7 +14,7 @@ import webbrowser
 from pathlib import Path
 from typing import Any
 
-from plan_codex import run_plan_turn
+from plan_codex import RecommendationTiming, run_plan_turn
 from siwc import ChatGPTConnection
 
 from fastapi import FastAPI, HTTPException
@@ -83,7 +83,7 @@ def run_codex(prompt, out_file, phase):
         f"{prefix}.args": [str(BASE_DIR / "mcp_server.py")],
         f"{prefix}.tool_timeout_sec": 360,
         f"{prefix}.env_vars": ["HF_HOME", "HF_HUB_OFFLINE", "OMP_NUM_THREADS", "MKL_NUM_THREADS"],
-        f"{prefix}.enabled_tools": ["list_departments", "search_courses_by_skills", "get_course_syllabuses"],
+        f"{prefix}.enabled_tools": ["list_departments", "find_courses_with_evidence"],
         f"{prefix}.default_tools_approval_mode": "auto",
         f"{prefix}.env.HUFS_SEARCH_MODE": os.getenv("HUFS_SEARCH_MODE", "bm25"),
     }
@@ -107,6 +107,7 @@ def run_codex(prompt, out_file, phase):
         executable, "exec", "--skip-git-repo-check", "--sandbox", "read-only",
         "--model", os.getenv("HUFS_CODEX_MODEL", "gpt-5.6-luna"),
         *(argument for key, value in settings.items() for argument in ("-c", f"{key}={json.dumps(value)}")),
+        *(["--json"] if use_tools else []),
         "--output-last-message", str(out_file), "-",
     ]
     env = os.environ.copy()
@@ -114,6 +115,7 @@ def run_codex(prompt, out_file, phase):
     env.setdefault("PYTHONIOENCODING", "utf-8")
     timeout_sec = 900 if phase == "matching" else 180
 
+    timing = RecommendationTiming() if use_tools else None
     proc = subprocess.Popen(
         command,
         cwd=BASE_DIR,
@@ -139,6 +141,23 @@ def run_codex(prompt, out_file, phase):
         for raw_line in proc.stdout:
             clean = raw_line.rstrip()
             if clean:
+                if timing:
+                    try:
+                        event = json.loads(clean)
+                    except ValueError:
+                        event = {}
+                    event_type = event.get("type") if isinstance(event, dict) else None
+                    if event_type in {"item.started", "item.completed"}:
+                        item = event.get("item", {})
+                        kind = timing.observe(item, event_type == "item.completed")
+                        if not kind:
+                            continue
+                        status = "실패" if item.get("error") or item.get("status") == "failed" else "완료"
+                        clean = f"{kind} {status}"
+                    elif event_type in {"error", "turn.failed"}:
+                        clean = str(event.get("message") or (event.get("error") or {}).get("message") or "Codex 요청 실패")
+                    elif event_type:
+                        continue
                 output_lines.append(clean)
                 JOB_STATE["logs"].append(clean)
                 if len(JOB_STATE["logs"]) > 160:
@@ -152,9 +171,13 @@ def run_codex(prompt, out_file, phase):
     except subprocess.TimeoutExpired:
         proc.kill()
         reader.join(timeout=2)
+        if timing:
+            JOB_STATE["logs"].append(timing.summary())
         raise RuntimeError(f"Codex 응답 시간이 {timeout_sec}초를 초과해 중단되었습니다.")
 
     reader.join(timeout=2)
+    if timing:
+        JOB_STATE["logs"].append(timing.summary())
     if rc:
         last = next((line.strip() for line in reversed(output_lines) if line.strip()), "")
         raise RuntimeError(f"Codex 실행 실패 ({rc}). {last[:300]}")
@@ -362,8 +385,8 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
 
 [필수 절차]
 1. 답변에 업무가 구체적으로 드러나면 그 내용을 바로 분석하라. 회사나 최신 정보가 중요하거나 담당업무를 파악하기 어려울 때만 전체 진로를 대상으로 웹 검색을 한 번 수행하라. 검색할 사이트를 고정하지 마라. 학생의 답변과 실제 담당업무를 바탕으로 하드·소프트를 합쳐 핵심 역량은 기본 {DEFAULT_SKILL_COUNT}개, 최대 {MAX_SKILL_COUNT}개로 도출하라. 다른 업무를 수행하는 데 필요하거나 추천할 과목이 달라질 때만 역량을 추가하라. 유형별 개수를 강제하지 말고 유사한 역량은 합쳐라.
-2. 하드·소프트 스킬의 학문 키워드를 한 배열에 담고 hufs-curator MCP의 `search_courses_by_skills`를 정확히 한 번 호출하라. 검색어는 스킬별로 넣고, 반환된 타전공 후보도 검토하라. 학과명이 불확실한 경우에만 `list_departments`를 호출하라.
-3. 검색 결과에서 유력한 과목(최대 12개)을 골라 `get_course_syllabuses`를 정확히 한 번 호출하라. 반환된 개요·주차별 발췌·수강 비고에서 근거를 확인한 뒤 추천을 바로 작성하라. 확인한 범위 안에서 8~12개를 목표로 하되 근거가 부족하면 더 적게 추천하라.
+2. 하드·소프트 스킬의 학문 키워드를 한 배열에 담고 `find_courses_with_evidence`를 정확히 한 번 호출하라. 앱에서 받은 전공명을 그대로 사용하며, 학과명이 없거나 불확실할 때만 `list_departments`를 호출하라.
+3. 한 응답에 담긴 스킬별 후보와 강의계획서 근거를 검토한 뒤 최종 추천을 작성하라. `syllabuses`에서 내용이 확인되는 과목만 추천하라. 8~12개를 목표로 하되 근거가 부족하면 더 적게 추천하라. 근거는 확인된 개요나 주차별 내용으로 짧게 작성하라.
 최종 응답으로 아래 형식의 JSON만 출력하라.
 
 {{
@@ -427,6 +450,10 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
                 if m["id"] == mine_id:
                     m["phase"] = "completed"
                     m["summary"] = parsed.get("summary", "")
+                    m["timing_summary"] = next(
+                        (line for line in reversed(JOB_STATE["logs"]) if line.startswith(RecommendationTiming.prefix)),
+                        "",
+                    )
                     m["hard_skills"] = parsed.get("hard_skills", [])
                     m["soft_skills"] = parsed.get("soft_skills", [])
                     m["messages"].append({
@@ -1111,6 +1138,7 @@ function renderMineDetail(mine) {
       <div class="rounded-2xl bg-slate-900 border border-emerald-900/60 p-4">
         <div class="text-xs font-bold text-emerald-400">답변을 바탕으로 만든 추천 전략</div>
         <p class="mt-1.5 text-sm text-slate-200 leading-relaxed">${esc(mine.summary || '')}</p>
+        ${mine.timing_summary ? `<p class="mt-2 text-xs text-slate-400">${esc(mine.timing_summary)}</p>` : ''}
       </div>`;
 
     if (MINE_DISPLAY_MODE === 'skills') {
