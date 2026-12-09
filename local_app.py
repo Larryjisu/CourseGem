@@ -91,6 +91,7 @@ def run_codex(prompt, out_file, phase):
     settings = {
         **mcp_settings,
         f"{prefix}.enabled": use_tools,
+        "features.apps": False,
         "web_search": "live" if use_tools else "disabled",
         "model_reasoning_effort": "low",
     }
