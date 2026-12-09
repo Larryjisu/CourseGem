@@ -89,12 +89,12 @@ def run_codex(prompt, out_file, phase):
         f"{prefix}.env.HUFS_SEARCH_MODE": os.getenv("HUFS_SEARCH_MODE", "hybrid"),
         f"{prefix}.env.HUFS_OTHER_MAJORS_ONLY": "1",
     }
-    use_tools = phase == "matching"
+    use_tools = phase in {"matching", "collecting_jobs", "courses"}
     settings = {
         **mcp_settings,
-        f"{prefix}.enabled": use_tools,
+        f"{prefix}.enabled": phase in {"matching", "courses"},
         "features.apps": False,
-        "web_search": "live" if use_tools else "disabled",
+        "web_search": "live" if phase in {"matching", "collecting_jobs"} else "disabled",
         "model_reasoning_effort": "low",
     }
     token = CHATGPT.access_token()
@@ -397,6 +397,54 @@ def extract_json_from_file_or_text(path: Path, logs: list[str]) -> dict[str, Any
     return None
 
 
+def collect_job_postings(career: str, out_file: Path) -> list[dict[str, Any]]:
+    prompt = f"""
+희망 진로 {json.dumps(career, ensure_ascii=False)}의 공개 채용공고를 수집한다.
+검색은 한 번만 수행한다. 검색어에
+(site:linkareer.com OR site:inthiswork.com OR site:wanted.co.kr OR site:zighang.com OR site:jumpit.saramin.co.kr)
+를 넣고 직무명과 채용 담당업무를 검색한다.
+검색 결과에서 후보를 하나씩 열어 담당업무와 요구 지식을 읽는다.
+유효한 공고 3개를 확보하거나 서로 다른 공고 5개 열람을 시도할 때까지 진행한다.
+첫 공고에서 실패하면 다음 후보를 연다. 검색 결과가 소진되면 그 사실을 기록한다.
+제목과 검색 요약만으로 업무를 작성하지 않는다. 각 공고에서 읽은 담당업무 발췌를 duties에,
+요구 지식을 knowledge에 넣는다. 실패한 열람도 attempts에 포함한다.
+JSON 객체만 출력한다.
+{{"attempts":[{{"title":"공고 제목","url":"공고 링크","status":"읽음|접근실패|본문없음|중복"}}],
+"postings":[{{"title":"공고 제목","url":"공고 링크","duties":["읽은 담당업무 발췌"],
+"knowledge":["읽은 요구 지식 발췌"]}}],"results_exhausted":false}}
+""".strip()
+    postings = []
+    for attempt in range(2):
+        out_file.unlink(missing_ok=True)
+        run_codex(prompt, out_file, "collecting_jobs")
+        data = extract_json_from_file_or_text(out_file, JOB_STATE["logs"])
+        if not isinstance(data, dict):
+            raise RuntimeError("채용공고 수집 결과를 읽을 수 없습니다.")
+        attempts = data.get("attempts")
+        attempts = attempts if isinstance(attempts, list) else []
+        attempted = validated_job_sources(attempts)
+        attempted_urls = {item["url"] for item in attempted}
+        for item in data.get("postings", []):
+            if not isinstance(item, dict):
+                continue
+            sources = validated_job_sources([item])
+            duties = item.get("duties")
+            if sources[0]["url"] in attempted_urls and isinstance(duties, list):
+                duties = [text.strip() for text in duties if isinstance(text, str) and text.strip()]
+                if duties:
+                    postings.append({**sources[0], "duties": duties, "knowledge": [
+                        text for text in item.get("knowledge", []) if isinstance(text, str)
+                    ]})
+        postings = list({item["url"]: item for item in postings}.values())[:3]
+        if len(postings) >= 3 or len(attempted) >= 5 or data.get("results_exhausted") is True:
+            break
+        prompt += "\n이전 수집 결과:\n" + json.dumps(data, ensure_ascii=False)
+        prompt += "\n이전에 연 URL을 반복하지 말고 같은 검색 결과의 미확인 후보를 열어라. 추가 검색은 하지 마라."
+    if not postings:
+        raise RuntimeError("담당업무를 읽을 수 있는 공고를 확보하지 못했습니다. 공고 수집을 다시 시도해 주세요.")
+    return postings
+
+
 def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
     out_file = EXPORT_DIR / f"tmp_p2_{mine_id}.json"
     out_file.unlink(missing_ok=True)
@@ -483,12 +531,20 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
 """.strip()
 
     try:
-        run_codex(prompt, out_file, JOB_STATE['phase'])
+        postings = collect_job_postings(career, out_file)
+        JOB_STATE["logs"].append(f"담당업무를 확인한 공고 {len(postings)}개로 과목을 찾습니다.")
+        prompt += "\n[앱에서 확보한 공고]\n" + json.dumps(postings, ensure_ascii=False)
+        prompt += "\n공고 수집은 완료됐다. 위 공고만 근거로 사용하고 웹을 다시 검색하지 마라. job_sources에는 위 링크만 넣어라."
+        out_file.unlink(missing_ok=True)
+        run_codex(prompt, out_file, "courses")
 
         parsed = extract_json_from_file_or_text(out_file, JOB_STATE["logs"])
         if not isinstance(parsed, dict):
             raise RuntimeError("스킬·과목 매칭 JSON 결과를 생성하지 못했습니다.")
         job_sources = validated_job_sources(parsed.get("job_sources"))
+        allowed_urls = {posting["url"] for posting in postings}
+        if not job_sources or any(source["url"] not in allowed_urls for source in job_sources):
+            raise RuntimeError("추천의 공고 출처가 수집한 공고와 일치하지 않습니다. 다시 시도해 주세요.")
         for key in ("hard_skills", "soft_skills"):
             skills = parsed.get(key)
             parsed[key] = [
