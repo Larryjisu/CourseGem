@@ -18,34 +18,12 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from rank_bm25 import BM25Okapi
 
+from course_majors import course_tier
+
 BASE_DIR = Path(__file__).resolve().parent
 INDEX_DIR = BASE_DIR / "data" / "index"
 EXPORT_DIR = BASE_DIR / "exports"
 EMBED_MODEL_NAME = "intfloat/multilingual-e5-small"
-
-# 서울캠퍼스 학부-전공 정규화 그룹
-DEPT_EQUIV_GROUPS: list[set[str]] = [
-    {"Language & Diplomacy학부", "Language & Diplomacy전공"},
-    {"Language & Trade학부", "Language & Trade전공"},
-    {"경제학부", "경제학전공"},
-    {"국제학부", "국제학전공"},
-    {"융합일본지역학부", "융합일본지역전공"},
-    {"일본언어문화학부", "일본언어문화전공"},
-    {"중국언어문화학부", "중국언어문화전공"},
-    {"중국외교통상학부", "중국외교통상전공"},
-    {"미디어커뮤니케이션학부", "광고·PR·브랜딩전공", "방송·영상·뉴미디어전공", "언론·정보전공"},
-    {"프랑스어학부", "프랑스응용어문학전공", "FATI전공", "프랑스·EU전공"},
-    {"KFL학부", "외국어로서의한국어교육전공", "외국어로서의한국어통번역전공"},
-]
-
-
-def is_same_major(selected_dept: str | None, course_dept: str) -> bool:
-    if not selected_dept:
-        return False
-    if selected_dept == course_dept:
-        return True
-    return any(selected_dept in g and course_dept in g for g in DEPT_EQUIV_GROUPS)
-
 
 @lru_cache(maxsize=1)
 def load_metadata(index_dir=INDEX_DIR):
@@ -148,12 +126,7 @@ class LocalCourseIndex:
                 continue
 
             dept = c["department"]
-            if is_same_major(main_major, dept):
-                tier = "본전공"
-            elif double_major and is_same_major(double_major, dept):
-                tier = "이중(부)전공"
-            else:
-                tier = "타전공"
+            tier = course_tier(main_major, double_major, dept)
 
             if tier_filter and tier != tier_filter:
                 continue
@@ -275,6 +248,7 @@ def search_courses_by_skills(
     double_major: str | None = None,
     include_ge: bool = False,
     top_k_per_skill: int = 5,
+    tier_filter: str | None = None,
 ) -> dict[str, Any]:
     """모든 역량의 구체적인 과목 검색어를 한 번에 받아 역량별 후보를 반환합니다.
 
@@ -294,8 +268,9 @@ def search_courses_by_skills(
                 main_major=main_major,
                 double_major=double_major,
                 include_ge=include_ge,
+                tier_filter=tier_filter,
                 top_k=limit,
-                include_other_candidate=True,
+                include_other_candidate=tier_filter is None,
             ),
         }
         for query in queries
@@ -364,15 +339,19 @@ def find_courses_with_evidence(
     main_major: str,
     double_major: str | None = None,
     include_ge: bool = False,
+    other_majors_only: bool = False,
 ) -> dict[str, Any]:
     """학습 목표를 한 번에 검색하고, 후보별 강의계획서 근거를 함께 반환합니다.
 
     skill_queries에 학습 목표별 학문 키워드를 넣으세요. 한 스킬에 학습 목표가 여러 개일 수 있습니다.
     results는 검색어별 후보 코드와 전공 구분, syllabuses는 중복 제거된 최대 24개 과목의 근거입니다.
     주차 내용은 검색 키워드에 관련된 발췌입니다. 반환 범위를 넘겨 추론하지 마세요.
+    other_majors_only가 참이면 본전공·이중전공과 교양을 제외한 타전공 과목만 반환합니다.
     """
+    other_majors_only = other_majors_only or os.getenv("HUFS_OTHER_MAJORS_ONLY") == "1"
     groups = search_courses_by_skills(
-        skill_queries, main_major, double_major, include_ge, top_k_per_skill=8,
+        skill_queries, main_major, double_major, include_ge and not other_majors_only,
+        top_k_per_skill=8, tier_filter="타전공" if other_majors_only else None,
     )["results"]
     candidate_limit = min(24, max(12, 5 * len(groups)))
     ranked_groups = []

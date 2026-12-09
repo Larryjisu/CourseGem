@@ -16,6 +16,7 @@ from typing import Any
 
 from plan_codex import RecommendationTiming, run_plan_turn
 from siwc import ChatGPTConnection
+from course_majors import course_tier
 
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
@@ -86,6 +87,7 @@ def run_codex(prompt, out_file, phase):
         f"{prefix}.enabled_tools": ["list_departments", "find_courses_with_evidence"],
         f"{prefix}.default_tools_approval_mode": "auto",
         f"{prefix}.env.HUFS_SEARCH_MODE": os.getenv("HUFS_SEARCH_MODE", "hybrid"),
+        f"{prefix}.env.HUFS_OTHER_MAJORS_ONLY": "1",
     }
     use_tools = phase == "matching"
     settings = {
@@ -210,6 +212,14 @@ def has_indexed_courses(result: dict[str, Any]) -> bool:
         for skill in (result.get(key) or [])
         if isinstance(skill, dict)
         for course in (skill.get("courses") or [])
+    )
+
+
+def is_other_major_course(code: str, profile: dict[str, Any]) -> bool:
+    course = COURSE_BY_CODE.get(code)
+    return bool(
+        course and course.get("is_active", True) and course.get("group_type", 0) == 0
+        and course_tier(profile["main_major"], profile.get("double_major"), course["department"]) == "타전공"
     )
 
 
@@ -414,6 +424,7 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
 - 이중(부)전공: {profile.get('double_major') or '없음'}
 - 현재 학년: {profile['current_grade']}
 - 학생이 입력한 희망 진로: {json.dumps(career, ensure_ascii=False)}{prior_answers}
+- 추천 범위: 위 본전공과 이중(부)전공에 속하지 않는 타전공 전공과목만 추천한다. 위 두 전공을 검색 도구에 그대로 전달하라. 교양과목도 제외한다.
 - 진로가 넓게 제시되면 실제 업무의 여러 영역을 고르게 다룬다. 관심사가 구체적이면 관련 업무에 우선순위를 주되, 그 일을 적용하는 데 필요한 인접 업무도 고려한다.
 
 [필수 절차]
@@ -476,13 +487,18 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
             skills = parsed.get(key)
             parsed[key] = [
                 {**skill, "job_evidence": validated_job_evidence(skill.get("job_evidence"), job_sources), "courses": [
-                    {**item, "related_skills": [
+                    {**item, "tier": "타전공", "department": COURSE_BY_CODE[item["base_code"]]["department"],
+                     "course_name": COURSE_BY_CODE[item["base_code"]]["course_name"],
+                     "alternative_codes": [
+                         code for code in item["alternative_codes"]
+                         if isinstance(code, str) and is_other_major_course(code, profile)
+                     ] if isinstance(item.get("alternative_codes"), list) else [],
+                     "related_skills": [
                         name for name in item.get("related_skills", []) if isinstance(name, str)
                     ] if isinstance(item.get("related_skills"), list) else []}
                     for item in (skill.get("courses") or [])
                     if isinstance(item, dict) and isinstance(item.get("base_code"), str)
-                    and item["base_code"] in COURSE_BY_CODE
-                    and COURSE_BY_CODE[item["base_code"]].get("is_active", True)
+                    and is_other_major_course(item["base_code"], profile)
                 ]}
                 for skill in (skills if isinstance(skills, list) else [])
                 if isinstance(skill, dict) and isinstance(skill.get("name"), str)
@@ -501,7 +517,7 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
             and isinstance(goal.get("course_codes"), list)
         ]
         if not has_indexed_courses(parsed):
-            raise RuntimeError("강의계획서에서 확인할 수 있는 과목을 찾지 못했습니다. 답변은 저장되었으며 과목 검색을 다시 시도할 수 있습니다.")
+            raise RuntimeError("강의계획서에서 확인할 수 있는 타전공 과목을 찾지 못했습니다. 진로 입력으로 다시 시도할 수 있습니다.")
 
         with STORE_LOCK:
             store = load_store()
@@ -510,6 +526,7 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
                     m["phase"] = "completed"
                     m["summary"] = parsed.get("summary", "")
                     m["job_sources"] = job_sources
+                    m["other_majors_only"] = True
                     m["learning_goals"] = learning_goals
                     m["timing_summary"] = next(
                         (line for line in reversed(JOB_STATE["logs"]) if line.startswith(RecommendationTiming.prefix)),
@@ -1164,7 +1181,7 @@ function renderMineDetail(mine) {
         </p>`).join('');
     html += `
       <div class="rounded-2xl bg-slate-900 border border-emerald-900/60 p-4">
-        <div class="text-xs font-bold text-emerald-400">희망 진로에 맞춘 추천 전략</div>
+        <div class="text-xs font-bold text-emerald-400">${mine.other_majors_only ? '희망 진로에 맞춘 타전공 추천' : '희망 진로에 맞춘 추천 전략'}</div>
         <p class="mt-1.5 text-sm text-slate-200 leading-relaxed">${esc(mine.summary || '')}</p>
         ${mine.timing_summary ? `<p class="mt-2 text-xs text-slate-400">${esc(mine.timing_summary)}</p>` : ''}
         ${mine.learning_goals?.length ? `
