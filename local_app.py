@@ -906,17 +906,35 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>CourseGem</title>
   <link rel="icon" href="/assets/coursegem.ico">
-  <meta name="theme-color" content="#ffffff" />
+  <meta name="theme-color" content="#151515" />
   <meta name="color-scheme" content="dark" />
   <script src="/assets/tailwind.js"></script>
   <script src="/assets/d3.min.js"></script>
   <style>
     ::-webkit-scrollbar { width: 6px; height: 6px; }
-    ::-webkit-scrollbar-thumb { background: #ffffff; border-radius: 999px; }
+    ::-webkit-scrollbar-thumb { background: #494949; border-radius: 999px; }
     .node-label { pointer-events: none; user-select: none; }
+
+    :root { color-scheme: dark; --cg-bg: #151515; --cg-surface: #1e1e1e; --cg-edge: #393939; --cg-text: #ededed; --cg-muted: #aaa; }
+    body { background: var(--cg-bg); color: var(--cg-text); }
+    #sidebar { background: #181818; border-color: #303030; }
+    header { background: var(--cg-bg); border-color: #303030; }
+    [class*="bg-neutral-950"] { background-color: #151515; }
+    [class*="bg-neutral-900"] { background-color: #1e1e1e; }
+    [class*="bg-neutral-800"] { background-color: #2b2b2b; }
+    [class*="border-neutral-800"], [class*="border-neutral-700"] { border-color: #393939; }
+    [class*="text-neutral-400"], [class*="text-neutral-500"] { color: #aaa; }
+    [class*="text-neutral-300"] { color: #ccc; }
+    article { border-radius: 12px !important; box-shadow: 0 1px 3px #0003; }
+    article:hover { border-color: #686868; }
+    summary { padding-block: 4px; }
+    button:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px solid #ddd; outline-offset: 3px; }
+    #mineView { max-width: 1040px; margin-inline: auto; width: 100%; }
+    #sendBtn, #profileSave { background: #e8e8e8; color: #171717; }
+    #planInput { background: #202020; border-color: #454545; }
   </style>
 </head>
-<body class="bg-[#ffffff] text-neutral-100 h-screen overflow-hidden flex">
+<body class="bg-[#151515] text-neutral-100 h-screen overflow-hidden flex">
 
   <!-- 왼쪽 접이식 사이드바 -->
   <aside id="sidebar" class="w-64 shrink-0 bg-neutral-950 border-r border-neutral-800 flex flex-col transition-all duration-200">
@@ -953,7 +971,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <!-- 오른쪽 메인 영역 -->
   <div class="flex-1 flex flex-col min-w-0 h-screen">
     <!-- 상단 바 -->
-    <header class="h-14 shrink-0 border-b border-neutral-800 bg-[#ffffff]/90 px-4 flex items-center justify-between">
+    <header class="h-14 shrink-0 border-b border-neutral-800 bg-[#151515]/95 px-4 flex items-center justify-between">
       <div class="flex items-center gap-3">
         <button onclick="toggleSidebar()" title="사이드바 접기/펼치기"
           class="rounded-lg border border-neutral-700 hover:border-neutral-500 px-2.5 py-1 text-xs text-neutral-300">
@@ -1403,7 +1421,7 @@ function renderGraph() {
     .force('collide', d3.forceCollide().radius(d => d.radius + 26));
 
   const link = g.append('g').selectAll('line').data(links).join('line')
-    .attr('stroke', '#ffffff').attr('stroke-width', 1.8).attr('stroke-opacity', 0.85);
+    .attr('stroke', '#777777').attr('stroke-width', 1.2).attr('stroke-opacity', 0.45);
 
   const node = g.append('g').selectAll('g').data(nodes).join('g')
     .style('cursor', 'pointer')
