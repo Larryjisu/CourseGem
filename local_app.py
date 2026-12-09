@@ -515,7 +515,8 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
           "credit": 3,
           "stage": "입문|심화|실전",
           "stage_reason": "이 난이도에 배치한 강의계획서 근거",
-          "rationale": "강의계획서 원문 기반 추천 이유 1~2문장",
+          "short_reason": "이 수업이 도움이 되는 이유를 쉬운 해요체 한 문장, 70자 이내",
+          "rationale": "강의계획서 근거를 쉬운 해요체 두 문장 이내",
           "related_skills": ["이 과목과 연결된 다른 역량 이름"],
           "alternative_codes": ["동일한 내용을 배우는 대체 과목 코드"],
           "caution": "수강제한 비고 (없으면 빈 문자열)"
@@ -1187,7 +1188,7 @@ function renderCurrentView() {
 
   actions.innerHTML = mine.phase === 'completed' ? `
     <div class="flex rounded-lg border border-slate-700 overflow-hidden text-xs">
-      <button onclick="MINE_DISPLAY_MODE='skills'; renderCurrentView()" class="px-2.5 py-1 ${MINE_DISPLAY_MODE==='skills'?'bg-emerald-500 text-slate-950 font-bold':'bg-slate-900 text-slate-300'}">하드/소프트 2열</button>
+      <button onclick="MINE_DISPLAY_MODE='skills'; renderCurrentView()" class="px-2.5 py-1 ${MINE_DISPLAY_MODE==='skills'?'bg-emerald-500 text-slate-950 font-bold':'bg-slate-900 text-slate-300'}">역량별 보기</button>
       <button onclick="MINE_DISPLAY_MODE='roadmap'; renderCurrentView()" class="px-2.5 py-1 ${MINE_DISPLAY_MODE==='roadmap'?'bg-emerald-500 text-slate-950 font-bold':'bg-slate-900 text-slate-300'}">난이도별 로드맵</button>
     </div>
     <a href="/api/mines/${mine.id}/export.csv" class="rounded-lg bg-slate-800 border border-slate-700 px-3 py-1 text-xs font-semibold text-emerald-400">CSV</a>
@@ -1241,137 +1242,69 @@ function renderMineDetail(mine) {
       </div>`;
   }
 
-  // Phase 2 완료 결과
+
   if (mine.phase === 'completed') {
-    const allCourses = [...(mine.hard_skills || []), ...(mine.soft_skills || [])]
-      .flatMap(skill => skill.courses || []);
-    const courseByCode = new Map(allCourses.map(course => [course.base_code, course]));
-    const showJobEvidence = skill => (skill.job_evidence || [])
-      .filter(item => /^https?:\/\//i.test(item.url)).map(item => `
-        <p class="mt-1 text-xs text-slate-400">${esc(item.duty)}
-          <a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer" class="underline">${esc(item.title)}</a>
-        </p>`).join('');
-    html += `
-      <div class="rounded-2xl bg-slate-900 border border-emerald-900/60 p-4">
-        <div class="text-xs font-bold text-emerald-400">${mine.other_majors_only ? '희망 진로에 맞춘 타전공 추천' : '희망 진로에 맞춘 추천 전략'}</div>
-        <p class="mt-1.5 text-sm text-slate-200 leading-relaxed">${esc(mine.summary || '')}</p>
-        ${mine.timing_summary ? `<p class="mt-2 text-xs text-slate-400">${esc(mine.timing_summary)}</p>` : ''}
-        ${mine.learning_goals?.length ? `
-          <div class="mt-3 text-xs text-slate-300">
-            <div class="font-semibold">내 진로와 다른 분야의 연결</div>
-            <ul class="mt-1 space-y-1">${mine.learning_goals.map(goal => `
-              <li class="py-2 border-b border-slate-800">
-                ${goal.need ? `<div>필요 지식·업무 문제 · ${esc(goal.need)}</div>` : ''}
-                ${goal.concept ? `<div class="mt-1 text-emerald-400">연결 개념 · ${esc(goal.concept)}</div>` : ''}
-                <div class="mt-1">${esc(goal.name)} · ${goal.course_codes.map(code => courseByCode.get(code))
-                .filter(Boolean).map(course => `<button class="underline" data-code="${esc(course.base_code)}" onclick="openSyllabus(this.dataset.code)">${esc(course.course_name)}</button>`)
-                .join(' · ') || '근거가 확인된 추천 과목 없음'}</div>
-                ${goal.connection ? `<div class="mt-1 text-slate-400">추천 근거 · ${esc(goal.connection)}</div>` : ''}</li>
-            `).join('')}</ul>
-          </div>` : ''}
-        ${mine.job_sources?.length ? `
-          <details class="mt-2 text-xs text-slate-300">
-            <summary>참고한 채용공고 ${mine.job_sources.length}개</summary>
-            <ul class="mt-2 space-y-1">
-              ${mine.job_sources.filter(source => /^https?:\/\//i.test(source.url)).map(source =>
-                `<li><a href="${esc(source.url)}" target="_blank" rel="noopener noreferrer" class="underline">${esc(source.title)}</a>${source.basis ? ` · ${esc(source.basis)}` : ''}</li>`
-              ).join('')}
-            </ul>
-          </details>` : mine.job_sources ? '<p class="mt-2 text-xs text-slate-400">담당업무를 확인한 채용공고가 없어 진로 입력을 바탕으로 추천했어요.</p>' : ''}
-      </div>`;
-
-    if (MINE_DISPLAY_MODE === 'roadmap') {
-      html += `<div class="rounded-2xl bg-slate-900/80 border border-slate-800 p-4 space-y-4">
-        <h3 class="text-sm font-bold text-white">채용 업무와 필요한 역량</h3>
-        ${[['하드스킬', mine.hard_skills], ['소프트스킬', mine.soft_skills]].map(([label, skills]) =>
-          (skills || []).map(skill => `<div>
-            <div class="text-xs font-semibold text-emerald-400">${label} · ${esc(skill.name)}</div>
-            <p class="mt-1 text-xs text-slate-300">${esc(skill.description || '')}</p>
-            ${showJobEvidence(skill)}
-          </div>`).join('')
-        ).join('')}
-      </div>`;
-    }
-
-    if (MINE_DISPLAY_MODE === 'skills') {
-      // 스케치 그대로: [하드스킬] / [소프트스킬] 2열 배치
-      const renderSkillCol = (title, badgeCls, skills) => `
-        <div class="rounded-2xl bg-slate-900/80 border border-slate-800 p-4 space-y-4">
-          <div class="flex items-center justify-between border-b border-slate-800 pb-2.5">
-            <h3 class="text-sm font-bold text-white">[${title}]</h3>
-            <span class="text-[11px] px-2 py-0.5 rounded-full ${badgeCls}">${(skills || []).length}개 역량</span>
-          </div>
-          ${(skills || []).map((sk, idx) => `
-            <div class="space-y-2">
-              <div class="text-sm font-bold text-slate-100">${idx + 1}. ${esc(sk.name)}</div>
-              <p class="text-xs text-slate-400">${esc(sk.description || '')}</p>
-              ${showJobEvidence(sk)}
-              <div class="space-y-2 pl-2 border-l-2 border-slate-800">
-                ${(sk.courses || []).map(c => `
-                  <div onclick="openSyllabus(this.dataset.code)" data-code="${esc(c.base_code)}" class="cursor-pointer rounded-xl bg-slate-950 border border-slate-800 hover:border-emerald-500 p-3 transition">
-                    <div class="flex items-center justify-between gap-2">
-                      <span class="text-xs font-bold text-white">${esc(c.course_name)}</span>
-                      <span class="text-[10px] px-2 py-0.5 rounded-full border ${tierColor(c.tier)}">${esc(c.tier)}</span>
-                    </div>
-                    <div class="mt-1 text-[11px] text-slate-400">${esc(c.department)} · ${esc(c.grade || '-')}학년 · ${esc(c.credit || '-')}학점 · <span class="text-emerald-400">${esc(c.stage || '')}</span></div>
-                    <p class="mt-1.5 text-xs text-slate-300 leading-relaxed">${esc(c.rationale || '')}</p>
-                    ${c.related_skills?.length > 1 ? `<p class="mt-1 text-xs text-slate-400">관련 역량 · ${esc(c.related_skills.join(' · '))}</p>` : ''}
-                    ${c.alternatives?.length ? `<div class="mt-1 text-xs text-slate-400">대체 과목 · ${c.alternatives
-                      .map(alt => `<button type="button" class="underline" data-code="${esc(alt.base_code)}"
-                        onclick="event.stopPropagation(); openSyllabus(this.dataset.code)">${esc(alt.course_name)} (${esc(alt.department)})</button>`)
-                      .join(' · ')}</div>` : ''}
-                    ${c.caution ? `<p class="mt-1 text-[11px] text-amber-300">⚠ ${esc(c.caution)}</p>` : ''}
-                  </div>
-                `).join('') || `<div class="text-xs text-slate-500">${allCourses
-                  .filter(course => course.related_skills?.includes(sk.name))
-                  .map(course => esc(course.course_name)).join(' · ') || '매칭 과목 없음'}</div>`}
-              </div>
+    const skills = [...(mine.hard_skills || []), ...(mine.soft_skills || [])];
+    const courses = [...new Map(skills.flatMap(skill => skill.courses || [])
+      .map(course => [course.base_code, course])).values()];
+    const stages = ['입문', '심화', '실전'];
+    if (courses.some(course => !stages.includes(course.stage))) stages.push('미분류');
+    const seconds = Number(mine.elapsed_seconds);
+    const duration = Number.isFinite(seconds) && seconds > 0
+      ? `추천에 ${Math.floor(seconds / 60)}분 ${Math.round(seconds % 60)}초 걸렸어요` : '';
+    html += `<div class="py-3">
+      <h2 class="text-xl font-bold text-white">다른 전공에서 수업 ${courses.length}개를 찾았어요</h2>
+      ${duration ? `<p class="mt-2 text-xs text-slate-400">${esc(duration)}</p>` : ''}
+    </div>`;
+    const groups = MINE_DISPLAY_MODE === 'skills'
+      ? skills.map(skill => ({name: skill.name, courses: courses.filter(course =>
+          (skill.courses || []).some(item => item.base_code === course.base_code))}))
+      : stages.map(stage => ({name: stage, courses: courses.filter(course =>
+          stage === '미분류' ? !stages.slice(0, 3).includes(course.stage) : course.stage === stage)}));
+    const shortReason = course => {
+      const text = course.short_reason || course.rationale || '';
+      return text.length > 110 ? text.slice(0, 107) + '…' : text;
+    };
+    html += groups.filter(group => group.courses.length).map(group => `
+      <section class="space-y-3">
+        <h3 class="text-sm font-semibold text-emerald-400">${esc(group.name)}</h3>
+        <div class="grid gap-3 md:grid-cols-2">${group.courses.map(course => `
+          <article class="rounded-2xl border border-slate-700 bg-slate-900 p-5">
+            <div class="flex items-start justify-between gap-3">
+              <h4 class="font-bold text-white">${esc(course.course_name)}</h4>
+              <span class="shrink-0 rounded-full bg-slate-800 px-2 py-1 text-xs text-emerald-300">${esc(course.stage || '미분류')}</span>
             </div>
-          `).join('')}
-        </div>`;
-
-      html += `
-        <div class="grid gap-5 md:grid-cols-2">
-          ${renderSkillCol('하드스킬', 'bg-emerald-950 text-emerald-400', mine.hard_skills)}
-          ${renderSkillCol('소프트스킬', 'bg-indigo-950 text-indigo-300', mine.soft_skills)}
-        </div>`;
-    } else {
-      // 학년/난도별 로드맵 뷰
-      const stages = ['입문', '심화', '실전'];
-      const allCourses = [];
-      for (const [cat, key] of [['하드스킬', 'hard_skills'], ['소프트스킬', 'soft_skills']]) {
-        for (const sk of (mine[key] || [])) {
-          for (const c of (sk.courses || [])) {
-            const stage = stages.find(label => (c.stage || '').includes(label)) || '미분류';
-            allCourses.push({ ...c, stage, skill_name: sk.name, skill_cat: cat });
-          }
-        }
-      }
-      if (allCourses.some(c => c.stage === '미분류')) stages.push('미분류');
-      html += `<div class="space-y-4">` + stages.map(st => {
-        const list = allCourses.filter(c => c.stage === st);
-        return `
-          <div class="rounded-2xl bg-slate-900/80 border border-slate-800 p-4">
-            <h3 class="text-sm font-bold text-emerald-400 mb-3">${st} 단계 (${list.length}과목)</h3>
-            <div class="grid gap-3 md:grid-cols-2">
-              ${list.map(c => `
-                <div onclick="openSyllabus(this.dataset.code)" data-code="${esc(c.base_code)}" class="cursor-pointer rounded-xl bg-slate-950 border border-slate-800 hover:border-emerald-500 p-3.5">
-                  <div class="flex justify-between items-start gap-2">
-                    <span class="text-sm font-bold text-white">${esc(c.course_name)}</span>
-                    <span class="text-[10px] px-2 py-0.5 rounded-full border ${tierColor(c.tier)}">${esc(c.tier)}</span>
-                  </div>
-                  <div class="mt-1 text-xs text-slate-400">${esc(c.department)} · ${esc(c.grade || '-')}학년 · [${esc(c.skill_cat)}] ${esc(c.skill_name)}</div>
-                  <p class="mt-1.5 text-xs text-slate-300">${esc(c.rationale || '')}</p>
-                  ${typeof c.stage_reason === 'string' && c.stage_reason ? `<p class="mt-1 text-xs text-slate-400">배치 근거 · ${esc(c.stage_reason)}</p>` : ''}
-                  ${c.caution ? `<p class="mt-1 text-xs text-amber-300">${esc(c.caution)}</p>` : ''}
+            <p class="mt-2 text-xs text-slate-400">${esc(course.department)} · ${esc(course.credit || '-')}학점</p>
+            <p class="mt-4 text-sm leading-relaxed text-slate-200">${esc(shortReason(course))}</p>
+            <div class="mt-4 flex flex-wrap items-center gap-4 text-xs">
+              <details class="w-full">
+                <summary class="cursor-pointer text-slate-300">추천 이유 더 보기</summary>
+                <div class="mt-3 space-y-2 text-slate-400">
+                  <p>${esc(course.rationale || '')}</p>
+                  ${course.stage_reason ? `<p>${esc(course.stage_reason)}</p>` : ''}
+                  ${course.caution ? `<p class="text-amber-300">신청 전에 확인해 주세요 · ${esc(course.caution)}</p>` : ''}
+                  ${course.alternatives?.length ? `<p>함께 살펴볼 수업 · ${course.alternatives.map(alt =>
+                    `<button class="underline" data-code="${esc(alt.base_code)}" onclick="openSyllabus(this.dataset.code)">${esc(alt.course_name)}</button>`).join(' · ')}</p>` : ''}
                 </div>
-              `).join('') || '<div class="text-xs text-slate-500">해당 단계 과목 없음</div>'}
+              </details>
+              <button class="text-emerald-400 underline" data-code="${esc(course.base_code)}" onclick="openSyllabus(this.dataset.code)">강의계획서 보기</button>
             </div>
-          </div>`;
-      }).join('') + `</div>`;
-    }
+          </article>`).join('')}</div>
+      </section>`).join('');
+    html += `<details class="rounded-xl border border-slate-800 p-4 text-xs text-slate-400">
+      <summary class="cursor-pointer">어떤 자료로 추천했나요?</summary>
+      <div class="mt-4 space-y-4">
+        <p>${esc(mine.summary || '')}</p>
+        ${(mine.learning_goals || []).map(goal => `<div>
+          <p class="font-semibold text-slate-300">${esc(goal.name)}</p>
+          <p class="mt-1">${esc(goal.connection || goal.concept || '')}</p>
+          ${!goal.course_codes?.length ? '<p class="mt-1">아직 맞는 수업을 찾지 못했어요.</p>' : ''}
+        </div>`).join('')}
+        ${(mine.job_sources || []).filter(source => /^https?:\/\//i.test(source.url)).map(source =>
+          `<p><a class="underline" href="${esc(source.url)}" target="_blank" rel="noopener noreferrer">${esc(source.title)}</a></p>`).join('')}
+      </div>
+    </details>`;
   }
-
   el.innerHTML = html;
 }
 
