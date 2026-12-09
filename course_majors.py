@@ -22,6 +22,14 @@ def is_same_major(selected_dept: str | None, course_dept: str) -> bool:
     return any(selected_dept in g and course_dept in g for g in DEPT_EQUIV_GROUPS)
 
 
+def has_syllabus_content(course: dict) -> bool:
+    texts = [course.get("primary_overview") or "", *[
+        item.get("content") or "" for item in course.get("primary_weekly", [])
+    ]]
+    placeholders = {"", "tba", "tbd", "추후공지", "추후안내", "미정", "-"}
+    return any("".join(text.lower().split()).strip(".") not in placeholders for text in texts)
+
+
 def course_tier(main_major: str | None, double_major: str | None, department: str) -> str:
     if is_same_major(main_major, department):
         return "본전공"

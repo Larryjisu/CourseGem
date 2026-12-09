@@ -18,7 +18,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from rank_bm25 import BM25Okapi
 
-from course_majors import course_tier
+from course_majors import course_tier, has_syllabus_content
 
 BASE_DIR = Path(__file__).resolve().parent
 INDEX_DIR = BASE_DIR / "data" / "index"
@@ -118,7 +118,7 @@ class LocalCourseIndex:
 
         valid_indices = []
         for i, c in enumerate(self.courses):
-            if not c.get("is_active", True):
+            if not c.get("is_active", True) or not has_syllabus_content(c):
                 continue
             if not include_ge and c.get("group_type", 0) != 0:
                 continue

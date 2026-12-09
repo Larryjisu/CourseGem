@@ -16,7 +16,7 @@ from typing import Any
 
 from plan_codex import RecommendationTiming, run_plan_turn
 from siwc import ChatGPTConnection
-from course_majors import course_tier
+from course_majors import course_tier, has_syllabus_content
 
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
@@ -218,7 +218,7 @@ def has_indexed_courses(result: dict[str, Any]) -> bool:
 def is_other_major_course(code: str, profile: dict[str, Any]) -> bool:
     course = COURSE_BY_CODE.get(code)
     return bool(
-        course and course.get("is_active", True) and (
+        course and course.get("is_active", True) and has_syllabus_content(course) and (
             course.get("group_type", 0) != 0
             or course_tier(profile["main_major"], profile.get("double_major"), course["department"]) == "타전공"
         )
@@ -446,6 +446,7 @@ JSON 객체만 출력한다.
 
 
 def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
+    started = time.monotonic()
     out_file = EXPORT_DIR / f"tmp_p2_{mine_id}.json"
     out_file.unlink(missing_ok=True)
 
@@ -482,6 +483,7 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
 - 진로가 넓게 제시되면 실제 업무의 여러 영역을 고르게 다룬다. 관심사가 구체적이면 관련 업무에 우선순위를 주되, 그 일을 적용하는 데 필요한 인접 업무도 고려한다.
 
 [필수 절차]
+- 이 추천의 목적은 본전공·이중전공 밖에서 진로에 새로운 지식과 관점을 더할 과목을 발견하는 것이다. 수집한 공고의 업무에서 필요한 지식 또는 업무 속 문제를 뽑고, 이를 다른 분야의 학문적 개념에 연결한 뒤 학습 목표와 검색어로 변환하라. 각 learning_goals에 need(필요 지식 또는 문제), concept(학문적 개념), connection(업무에서 활용할 상황)을 기록하라. 공고에서 읽은 업무와 여기서 추론한 연결을 구분하라. 익숙한 전공 과목의 번역명보다 새로운 방법·관점을 제공하는 후보를 우선하되 수업 근거가 없는 연결을 만들지 마라.
 - 과목 검색어에는 강의계획서에 나올 수업 활동, 분석 방법, 과제 또는 산출물을 넣어라. 예를 들어 '리서치 결과를 전달한다'는 업무는 '사례 분석 보고서 작성'이나 '팀 프로젝트 발표·토론'으로 찾는다. 분야가 과제의 적합성을 좌우하면 '시장조사 보고서 작성'처럼 주제도 함께 넣어라. 여러 활동이 필요하면 검색어를 나눠 같은 호출에 넣어라.
 - 과목을 고를 때는 먼저 각 목표에서 수업 근거가 가장 강한 과목 한 개씩을 확보하라. 그다음 목표에 도움이 되는 다른 방법, 기초, 실습을 제공할 때만 최대 두 과목을 더 골라라. 같은 내용을 가르치는 과목은 대체 과목으로 연결하라. 직접 후보가 없어도 수업 활동이 업무에 옮겨 쓰일 수 있으면 근거와 적용 범위를 설명하고, 확인된 근거가 약하면 비워라.
 1. 먼저 희망 직무의 채용공고를 공개 웹에서 한 번 검색하라. 링커리어(linkareer.com), 인디스워크(inthiswork.com), 원티드(wanted.co.kr), 직행(zighang.com), 점핏(jumpit.saramin.co.kr)에서만 찾는다. 직무명과 '채용 담당업무' 뒤에 (site:linkareer.com OR site:inthiswork.com OR site:wanted.co.kr OR site:zighang.com OR site:jumpit.saramin.co.kr)를 붙여 한 번 검색하라. 이름이 포괄적이면 검색어는 넓게 유지하고 신입·인턴 및 직무가 가까운 공고를 우선하라. 공고 본문을 기본 {DEFAULT_JOB_SOURCES}개까지 열고, 중복·접근 불가·담당업무 누락 시 같은 결과에서 보충하라. 유효한 공고가 {DEFAULT_JOB_SOURCES}개 모이거나 열람 시도 {MAX_JOB_SOURCES}개에 도달하면 멈춰라. 담당업무를 확인한 공고만 job_sources에 기록하라.
@@ -495,7 +497,7 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
 {{
   "summary": "희망 진로를 바탕으로 도출한 수강 전략 2~3문장",
   "job_sources": [{{"title": "실제 참고한 채용공고 제목", "url": "https://원문-링크", "basis": "본문|검색 결과 발췌"}}],
-  "learning_goals": [{{"name": "학습 목표", "course_codes": ["해당 목표를 충족하는 최종 추천 과목 코드"]}}],
+  "learning_goals": [{{"need": "필요 지식 또는 업무 문제", "concept": "연결한 학문적 개념", "connection": "직무에서 활용할 상황과 적용 한계", "name": "학습 목표", "course_codes": ["해당 목표를 충족하는 최종 추천 과목 코드"]}}],
   "hard_skills": [
     {{
       "name": "스킬명 (예: 국제통상법·계약)",
@@ -571,7 +573,10 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
         aliases = merge_recommended_courses(parsed)
         goals = parsed.get("learning_goals")
         learning_goals = [
-            {"name": goal["name"].strip(), "course_codes": list(dict.fromkeys(
+            {"name": goal["name"].strip(),
+             **{key: goal[key].strip() for key in ("need", "concept", "connection")
+                if isinstance(goal.get(key), str)},
+             "course_codes": list(dict.fromkeys(
                 aliases[code] for code in goal["course_codes"] if isinstance(code, str) and code in aliases
             ))[:3]}
             for goal in (goals if isinstance(goals, list) else [])
@@ -590,7 +595,9 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
                     m["job_sources"] = job_sources
                     m["other_majors_only"] = True
                     m["learning_goals"] = learning_goals
-                    m["timing_summary"] = next(
+                    m["elapsed_seconds"] = round(time.monotonic() - started, 1)
+                    m["timing_summary"] = f"전체 소요 시간 · {m['elapsed_seconds']:.1f}초 (공고 수집 포함)"
+                    m["recommendation_timing"] = next(
                         (line for line in reversed(JOB_STATE["logs"]) if line.startswith(RecommendationTiming.prefix)),
                         "",
                     )
@@ -1248,11 +1255,15 @@ function renderMineDetail(mine) {
         ${mine.timing_summary ? `<p class="mt-2 text-xs text-slate-400">${esc(mine.timing_summary)}</p>` : ''}
         ${mine.learning_goals?.length ? `
           <div class="mt-3 text-xs text-slate-300">
-            <div class="font-semibold">학습 목표별 추천</div>
+            <div class="font-semibold">내 진로와 다른 분야의 연결</div>
             <ul class="mt-1 space-y-1">${mine.learning_goals.map(goal => `
-              <li>${esc(goal.name)} · ${goal.course_codes.map(code => courseByCode.get(code))
+              <li class="py-2 border-b border-slate-800">
+                ${goal.need ? `<div>필요 지식·업무 문제 · ${esc(goal.need)}</div>` : ''}
+                ${goal.concept ? `<div class="mt-1 text-emerald-400">연결 개념 · ${esc(goal.concept)}</div>` : ''}
+                <div class="mt-1">${esc(goal.name)} · ${goal.course_codes.map(code => courseByCode.get(code))
                 .filter(Boolean).map(course => `<button class="underline" data-code="${esc(course.base_code)}" onclick="openSyllabus(this.dataset.code)">${esc(course.course_name)}</button>`)
-                .join(' · ') || '근거가 확인된 추천 과목 없음'}</li>
+                .join(' · ') || '근거가 확인된 추천 과목 없음'}</div>
+                ${goal.connection ? `<div class="mt-1 text-slate-400">활용 · ${esc(goal.connection)}</div>` : ''}</li>
             `).join('')}</ul>
           </div>` : ''}
         ${mine.job_sources?.length ? `
