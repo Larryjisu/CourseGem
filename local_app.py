@@ -218,8 +218,10 @@ def has_indexed_courses(result: dict[str, Any]) -> bool:
 def is_other_major_course(code: str, profile: dict[str, Any]) -> bool:
     course = COURSE_BY_CODE.get(code)
     return bool(
-        course and course.get("is_active", True) and course.get("group_type", 0) == 0
-        and course_tier(profile["main_major"], profile.get("double_major"), course["department"]) == "타전공"
+        course and course.get("is_active", True) and (
+            course.get("group_type", 0) != 0
+            or course_tier(profile["main_major"], profile.get("double_major"), course["department"]) == "타전공"
+        )
     )
 
 
@@ -424,7 +426,7 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
 - 이중(부)전공: {profile.get('double_major') or '없음'}
 - 현재 학년: {profile['current_grade']}
 - 학생이 입력한 희망 진로: {json.dumps(career, ensure_ascii=False)}{prior_answers}
-- 추천 범위: 위 본전공과 이중(부)전공에 속하지 않는 타전공 전공과목만 추천한다. 위 두 전공을 검색 도구에 그대로 전달하라. 교양과목도 제외한다.
+- 추천 범위: 본전공과 이중(부)전공의 전공과목을 제외하고 타전공과 교양에서 추천한다. 위 두 전공을 검색 도구에 그대로 전달하라.
 - 진로가 넓게 제시되면 실제 업무의 여러 영역을 고르게 다룬다. 관심사가 구체적이면 관련 업무에 우선순위를 주되, 그 일을 적용하는 데 필요한 인접 업무도 고려한다.
 
 [필수 절차]

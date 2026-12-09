@@ -126,7 +126,7 @@ class LocalCourseIndex:
                 continue
 
             dept = c["department"]
-            tier = course_tier(main_major, double_major, dept)
+            tier = "타전공" if c.get("group_type", 0) != 0 else course_tier(main_major, double_major, dept)
 
             if tier_filter and tier != tier_filter:
                 continue
@@ -346,11 +346,11 @@ def find_courses_with_evidence(
     skill_queries에 학습 목표별 학문 키워드를 넣으세요. 한 스킬에 학습 목표가 여러 개일 수 있습니다.
     results는 검색어별 후보 코드와 전공 구분, syllabuses는 중복 제거된 최대 24개 과목의 근거입니다.
     주차 내용은 검색 키워드에 관련된 발췌입니다. 반환 범위를 넘겨 추론하지 마세요.
-    other_majors_only가 참이면 본전공·이중전공과 교양을 제외한 타전공 과목만 반환합니다.
+    other_majors_only가 참이면 본전공·이중전공 전공과목을 제외하고 교양을 포함합니다.
     """
     other_majors_only = other_majors_only or os.getenv("HUFS_OTHER_MAJORS_ONLY") == "1"
     groups = search_courses_by_skills(
-        skill_queries, main_major, double_major, include_ge and not other_majors_only,
+        skill_queries, main_major, double_major, include_ge or other_majors_only,
         top_k_per_skill=8, tier_filter="타전공" if other_majors_only else None,
     )["results"]
     candidate_limit = min(24, max(12, 5 * len(groups)))
