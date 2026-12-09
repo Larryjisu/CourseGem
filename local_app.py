@@ -187,14 +187,13 @@ def run_codex(prompt, out_file, phase):
 JOB_STATE: dict[str, Any] = {
     "running": False,
     "mine_id": None,
-    "phase": None,  # clarifying | matching
+    "phase": None,
     "logs": [],
     "error": None,
     "started_at": None,
 }
 
 
-MAX_QUESTIONS = 3
 DEFAULT_SKILL_COUNT = 3
 MAX_SKILL_COUNT = 5
 DEFAULT_JOB_SOURCES = 3
@@ -324,17 +323,14 @@ def load_store() -> dict[str, Any]:
             mine.update(phase="failed", retry_phase="matching")
         elif phase == "completed":
             merge_recommended_courses(mine)
-        if phase in {"clarifying", "matching"} and not (
+        if phase == "matching" and not (
             JOB_STATE["running"] and JOB_STATE["mine_id"] == mine["id"]
         ):
-            mine.update(phase="failed", retry_phase=phase)
-        if phase == "waiting_answers" and "answers" not in mine:
-            # Migrate a pending batch without bringing its unseen follow-ups forward.
-            mine["answers"] = []
-            mine["questions"] = mine["questions"][:1]
-            for msg in mine["messages"]:
-                if msg.get("type") == "questions":
-                    msg["questions"] = msg["questions"][:1]
+            mine.update(phase="failed", retry_phase="matching")
+        if phase in {"clarifying", "waiting_answers"} or (
+            phase == "failed" and mine.get("retry_phase") == "clarifying"
+        ):
+            mine["phase"] = "ready"
     return store
 
 
@@ -363,75 +359,6 @@ def extract_json_from_file_or_text(path: Path, logs: list[str]) -> dict[str, Any
     return None
 
 
-def _run_codex_phase1(mine_id: str, profile: dict[str, Any]) -> None:
-    out_file = EXPORT_DIR / f"tmp_p1_{mine_id}.json"
-    out_file.unlink(missing_ok=True)
-    with STORE_LOCK:
-        mine = next(m for m in load_store()["mines"] if m["id"] == mine_id)
-    number = len(mine["questions"]) + 1
-    transcript = json.dumps(list(zip(mine["questions"], mine.get("answers", []))), ensure_ascii=False)
-    JOB_STATE["logs"] = [f"{number}번째 진로 질문을 생성 중입니다."]
-
-    prompt = f"""
-너는 한국외대 서울캠퍼스 전공 큐레이터 에이전트다.
-학생 정보: 본전공 {profile['main_major']}, 이중(부)전공 {profile.get('double_major') or '없음'}, 현재 {profile['current_grade']}.
-처음 입력한 진로: {json.dumps(mine["messages"][0]["text"], ensure_ascii=False)}
-지금까지의 [질문, 답변] 순서쌍: {transcript}
-
-이번 차례에 보여 줄 {number}번째 질문을 정확히 하나만 작성하라.
-이전 답변이 있으면 그 답변에서 나온 구체적인 선택을 이어 받아 물어라.
-이미 답한 주제나 서로 다른 질문을 한 문장에 묶어서 묻지 마라.
-학생이 선택할 수 있는 예시는 한 질문 아래 괄호로 넣어도 된다.
-향후 질문을 미리 생성하거나 과목을 추천하지 마라. 번호는 앱이 붙인다.
-최종 응답으로 JSON만 출력하라.
-
-{{
-  "career_label": "짧은 진로명",
-  "question": "이번에 물을 질문 한 문장"
-}}
-""".strip()
-
-    try:
-        run_codex(prompt, out_file, JOB_STATE['phase'])
-
-        parsed = extract_json_from_file_or_text(out_file, JOB_STATE["logs"])
-        question = parsed.get("question") if isinstance(parsed, dict) else None
-        if not isinstance(question, str) or not question.strip() or "\n" in question.strip():
-            raise RuntimeError("진로 질문 한 개를 생성하지 못했습니다.")
-        question = f"{number}Q. " + re.sub(r"^\d+Q[.\s]+", "", question.strip())
-
-        with STORE_LOCK:
-            store = load_store()
-            for m in store["mines"]:
-                if m["id"] == mine_id:
-                    m["career_goal"] = parsed.get("career_label") or m["career_goal"]
-                    m["phase"] = "waiting_answers"
-                    m["questions"].append(question)
-                    m["messages"].append({
-                        "role": "agent",
-                        "type": "questions",
-                        "questions": [question],
-                    })
-                    break
-            save_store(store)
-        JOB_STATE["logs"].append("[완료] 진로 질문 생성 완료.")
-    except FileNotFoundError:
-        JOB_STATE["error"] = "'codex' 명령어를 찾을 수 없습니다. Codex CLI 설치 및 로그인을 확인하세요."
-    except Exception as e:
-        JOB_STATE["error"] = str(e)
-    finally:
-        out_file.unlink(missing_ok=True)
-        with STORE_LOCK:
-            if JOB_STATE["error"]:
-                store = load_store()
-                for mine in store["mines"]:
-                    if mine["id"] == mine_id:
-                        mine.update(phase="failed", retry_phase="clarifying")
-                        save_store(store)
-                        break
-            JOB_STATE["running"] = False
-
-
 def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
     out_file = EXPORT_DIR / f"tmp_p2_{mine_id}.json"
     out_file.unlink(missing_ok=True)
@@ -446,7 +373,7 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
         "running": True,
         "mine_id": mine_id,
         "phase": "matching",
-        "logs": [f"[2단계] 답변 바탕으로 웹서칭 · 스킬 분해 · MCP 강의계획서 원문 검증 중..."],
+        "logs": ["희망 진로를 분석하고 강의계획서를 확인하는 중입니다."],
         "error": None,
     })
 
@@ -455,18 +382,17 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
     if answers is None:
         # Earlier releases collected the whole response in one message.
         answers = [m["text"] for m in mine["messages"][1:] if m.get("role") == "user"]
-    transcript = list(zip(questions, answers))
-    if len(questions) != len(answers):
-        transcript = {"questions": questions, "answers": answers}
+    transcript = list(zip(questions, answers)) if len(questions) == len(answers) else answers
+    career = mine["messages"][0]["text"] if mine["messages"] else mine["career_goal"]
+    prior_answers = f"\n- 이전 버전에서 남긴 답변: {json.dumps(transcript, ensure_ascii=False)}" if answers else ""
     prompt = f"""
 너는 한국외대 서울캠퍼스 전공 큐레이터 에이전트다. 다음 하네스 규칙을 따르라.
 {(BASE_DIR / 'HARNESS.md').read_text(encoding='utf-8')}
 - 본전공: {profile['main_major']}
 - 이중(부)전공: {profile.get('double_major') or '없음'}
 - 현재 학년: {profile['current_grade']}
-- 초기 희망 진로: {mine['career_goal']}
-- 대화에서 수집한 진로 질문과 학생 답변:
-{json.dumps(transcript, ensure_ascii=False)}
+- 학생이 입력한 희망 진로: {json.dumps(career, ensure_ascii=False)}{prior_answers}
+- 진로가 넓게 제시되면 실제 업무의 여러 영역을 고르게 다룬다. 관심사가 구체적이면 관련 업무에 우선순위를 주되, 그 일을 적용하는 데 필요한 인접 업무도 고려한다.
 
 [필수 절차]
 1. 답변에 업무가 구체적으로 드러나면 그 내용을 바로 분석하라. 회사나 최신 정보가 중요하거나 담당업무를 파악하기 어려울 때만 전체 진로를 한 검색어로 공개 웹에서 한 번 검색하라. 사이트를 고정하지 마라. 같은 검색 결과에서 직무가 가까운 공고 본문을 기본 {DEFAULT_JOB_SOURCES}개까지 열어라. 중복, 본문 접근 불가, 담당업무 누락으로 쓸 수 없는 공고가 있으면 같은 결과에서 해당 수만큼 보충하되, 열려고 시도한 공고가 총 {MAX_JOB_SOURCES}개에 도달하거나 유효한 공고가 {DEFAULT_JOB_SOURCES}개 모이면 멈춰라. 검색 결과가 부족하면 확보한 근거로 진행하라. 실제 참고한 담당업무 본문이 있는 공고만 job_sources에 제목과 원문 URL을 기록하라. 참고한 공고가 없으면 빈 배열로 둔다.
@@ -477,7 +403,7 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
 최종 응답으로 아래 형식의 JSON만 출력하라.
 
 {{
-  "summary": "1Q~3Q 답변을 바탕으로 도출한 수강 전략 2~3문장",
+  "summary": "희망 진로를 바탕으로 도출한 수강 전략 2~3문장",
   "job_sources": [{{"title": "실제 참고한 채용공고 제목", "url": "https://원문-링크"}}],
   "learning_goals": [{{"name": "학습 목표", "course_codes": ["해당 목표를 충족하는 최종 추천 과목 코드"]}}],
   "hard_skills": [
@@ -599,11 +525,6 @@ class NewMineRequest(BaseModel):
     prompt: str
 
 
-class AnswerRequest(BaseModel):
-    answers: str
-
-
-# --- API Routes ---
 @app.get("/api/state")
 @serialized
 def get_state():
@@ -658,9 +579,7 @@ def create_mine(req: NewMineRequest):
         "id": mine_id,
         "title": f"Mine {next_num}",
         "career_goal": text[:28],
-        "phase": "clarifying",
-        "questions": [],
-        "answers": [],
+        "phase": "matching",
         "messages": [{"role": "user", "text": text}],
         "summary": "",
         "hard_skills": [],
@@ -669,39 +588,10 @@ def create_mine(req: NewMineRequest):
     store["mines"].append(new_mine)
     save_store(store)
 
-    mine_phase = 'clarifying'
-    JOB_STATE.update(running=True, mine_id=mine_id, phase=mine_phase, logs=[], error=None, started_at=time.time())
-    t = threading.Thread(target=_run_codex_phase1, args=(mine_id, store["profile"]), daemon=True)
+    JOB_STATE.update(running=True, mine_id=mine_id, phase="matching", logs=[], error=None, started_at=time.time())
+    t = threading.Thread(target=_run_codex_phase2, args=(mine_id, store["profile"]), daemon=True)
     t.start()
     return {"mine": new_mine}
-
-
-@app.post("/api/mines/{mine_id}/answer")
-@serialized
-def answer_mine(mine_id: str, req: AnswerRequest):
-    if JOB_STATE["running"]:
-        raise HTTPException(status_code=409, detail="현재 Codex 에이전트가 작업 중입니다.")
-    ans = req.answers.strip()
-    if len(ans) < 2:
-        raise HTTPException(status_code=400, detail="답변을 입력해 주세요.")
-
-    store = load_store()
-    mine = next((m for m in store["mines"] if m["id"] == mine_id), None)
-    if not mine:
-        raise HTTPException(status_code=404, detail="Mine을 찾을 수 없습니다.")
-
-    if mine["phase"] != "waiting_answers":
-        raise HTTPException(409, "답변을 기다리는 Mine이 아닙니다.")
-    mine["messages"].append({"role": "user", "text": ans})
-    mine.setdefault("answers", []).append(ans)
-    mine_phase = "clarifying" if len(mine["answers"]) < MAX_QUESTIONS else "matching"
-    mine["phase"] = mine_phase
-    save_store(store)
-    JOB_STATE.update(running=True, mine_id=mine_id, phase=mine_phase, logs=[], error=None, started_at=time.time())
-    worker = _run_codex_phase1 if mine_phase == "clarifying" else _run_codex_phase2
-    t = threading.Thread(target=worker, args=(mine_id, store["profile"]), daemon=True)
-    t.start()
-    return {"status": "started"}
 
 
 @app.post("/api/mines/{mine_id}/retry")
@@ -713,14 +603,12 @@ def retry_mine(mine_id: str):
     mine = next((m for m in store["mines"] if m["id"] == mine_id), None)
     if not mine:
         raise HTTPException(status_code=404, detail="Mine을 찾을 수 없습니다.")
-    if mine["phase"] != "failed":
-        raise HTTPException(status_code=409, detail="실패한 Mine만 재시도할 수 있습니다.")
-    phase = mine.get("retry_phase", "clarifying")
-    mine["phase"] = phase
+    if mine["phase"] not in {"failed", "ready"}:
+        raise HTTPException(409, "추천을 이어서 시작할 수 없는 Mine입니다.")
+    mine["phase"] = "matching"
     save_store(store)
-    JOB_STATE.update(running=True, mine_id=mine_id, phase=phase, logs=[], error=None, started_at=time.time())
-    worker = _run_codex_phase2 if phase == "matching" else _run_codex_phase1
-    t = threading.Thread(target=worker, args=(mine_id, store["profile"]), daemon=True)
+    JOB_STATE.update(running=True, mine_id=mine_id, phase="matching", logs=[], error=None, started_at=time.time())
+    t = threading.Thread(target=_run_codex_phase2, args=(mine_id, store["profile"]), daemon=True)
     t.start()
     return {"status": "retrying"}
 
@@ -1178,7 +1066,7 @@ function renderCurrentView() {
   mineView.classList.remove('hidden');
   document.getElementById('viewTitle').textContent = `[${mine.title}] ${mine.career_goal}`;
   document.getElementById('viewSub').textContent =
-    mine.phase === 'waiting_answers' ? '답변 대기 중' : (mine.phase === 'completed' ? '스킬 매칭 완료' : (mine.phase === 'failed' ? '작업 중단 · 다시 시도할 수 있어요' : 'Codex 처리 중...'));
+    mine.phase === 'ready' ? '추천 시작 가능' : (mine.phase === 'completed' ? '스킬 매칭 완료' : (mine.phase === 'failed' ? '작업 중단 · 다시 시도할 수 있어요' : 'Codex 처리 중...'));
 
   actions.innerHTML = mine.phase === 'completed' ? `
     <div class="flex rounded-lg border border-slate-700 overflow-hidden text-xs">
@@ -1188,9 +1076,7 @@ function renderCurrentView() {
     <a href="/api/mines/${mine.id}/export.csv" class="rounded-lg bg-slate-800 border border-slate-700 px-3 py-1 text-xs font-semibold text-emerald-400">CSV</a>
   ` : '';
 
-  input.placeholder = mine.phase === 'waiting_answers'
-    ? '위 질문에 답해 주세요'
-    : '추가 조건이나 새 계획을 입력해줘';
+  input.placeholder = '새로 추천받을 진로나 관심사를 입력해줘';
 
   renderMineDetail(mine);
 }
@@ -1225,16 +1111,15 @@ function renderMineDetail(mine) {
     }
   }
 
-  // Phase 1 실패 시 원클릭 복구 카드
-  if (mine.phase === 'failed') {
+  if (mine.phase === 'ready' || mine.phase === 'failed') {
+    const ready = mine.phase === 'ready';
     html += `
       <div class="rounded-2xl bg-red-950/40 border border-red-800/70 p-4 flex items-center justify-between gap-3">
         <div>
-          <div class="text-xs font-bold text-red-300">작업이 중단되었습니다</div>
-          <p class="mt-1 text-xs text-slate-300">지금까지의 답변을 바탕으로 멈춘 단계부터 다시 시도할 수 있습니다.</p>
+          <div class="text-xs font-bold ${ready ? 'text-slate-200' : 'text-red-300'}">${ready ? '이 기록으로 추천을 시작할 수 있어요' : '작업이 중단되었습니다'}</div>
         </div>
         <button onclick="retryMine('${mine.id}')" class="shrink-0 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-3.5 py-2 text-xs font-bold text-slate-950">
-          다시 시도
+          ${ready ? '추천 시작' : '다시 시도'}
         </button>
       </div>`;
   }
@@ -1246,7 +1131,7 @@ function renderMineDetail(mine) {
     const courseByCode = new Map(allCourses.map(course => [course.base_code, course]));
     html += `
       <div class="rounded-2xl bg-slate-900 border border-emerald-900/60 p-4">
-        <div class="text-xs font-bold text-emerald-400">답변을 바탕으로 만든 추천 전략</div>
+        <div class="text-xs font-bold text-emerald-400">희망 진로에 맞춘 추천 전략</div>
         <p class="mt-1.5 text-sm text-slate-200 leading-relaxed">${esc(mine.summary || '')}</p>
         ${mine.timing_summary ? `<p class="mt-2 text-xs text-slate-400">${esc(mine.timing_summary)}</p>` : ''}
         ${mine.learning_goals?.length ? `
@@ -1492,9 +1377,7 @@ function renderJobBar() {
     const sec = job.elapsed_sec != null ? ` (${Math.floor(job.elapsed_sec)}초 경과)` : '';
     document.getElementById('liveLogTitle').textContent = job.error
       ? `오류: ${job.error}`
-      : (job.phase === 'clarifying'
-          ? `Codex가 다음 진로 질문을 만들고 있습니다...${sec}`
-          : `Codex가 웹서칭 · MCP 과목 검증을 실행 중입니다...${sec}`);
+      : `Codex가 진로를 분석하고 강의계획서를 검토하고 있습니다...${sec}`;
     const pre = document.getElementById('liveLogPre');
     pre.textContent = (job.logs || []).join('\n');
     pre.scrollTop = pre.scrollHeight;
@@ -1510,20 +1393,12 @@ async function handleSend() {
   if (!text || STATE.job.running) return;
   input.value = '';
 
-  const currentMine = STATE.mines.find(m => m.id === CURRENT_VIEW);
-  if (CURRENT_VIEW === 'graph' || !currentMine || ['completed', 'failed'].includes(currentMine.phase)) {
-    const res = await fetch('/api/mines', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: text })
-    });
-    if (!res.ok) return alert((await res.json()).detail);
-    const data = await res.json();
-    CURRENT_VIEW = data.mine.id;
-  } else {
-    const res = await fetch(`/api/mines/${currentMine.id}/answer`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ answers: text })
-    });
-    if (!res.ok) return alert((await res.json()).detail);
-  }
+  const res = await fetch('/api/mines', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: text })
+  });
+  if (!res.ok) return alert((await res.json()).detail);
+  const data = await res.json();
+  CURRENT_VIEW = data.mine.id;
   await fetchState();
 }
 
