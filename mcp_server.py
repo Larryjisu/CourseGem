@@ -339,6 +339,10 @@ def get_course_syllabuses(base_codes: list[str]) -> dict[str, Any]:
     codes = list(dict.fromkeys(code.strip() for code in base_codes if code.strip()))
     if not 1 <= len(codes) <= 12:
         raise ValueError("과목 코드 1~12개가 필요합니다.")
+    return {"count": len(codes), "syllabuses": compact_syllabuses(codes)}
+
+
+def compact_syllabuses(codes: list[str]) -> list[dict[str, Any]]:
     syllabuses = []
     for code in codes:
         course = get_course_syllabus(code)
@@ -351,7 +355,7 @@ def get_course_syllabuses(base_codes: list[str]) -> dict[str, Any]:
                 if isinstance(entry, dict) and "week" in entry
             ]
         syllabuses.append(course)
-    return {"count": len(syllabuses), "syllabuses": syllabuses}
+    return syllabuses
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -364,12 +368,13 @@ def find_courses_with_evidence(
     """학습 목표를 한 번에 검색하고, 후보별 강의계획서 근거를 함께 반환합니다.
 
     skill_queries에 학습 목표별 학문 키워드를 넣으세요. 한 스킬에 학습 목표가 여러 개일 수 있습니다.
-    results는 검색어별 후보 코드와 전공 구분, syllabuses는 중복 제거된 최대 12개 과목의 근거입니다.
+    results는 검색어별 후보 코드와 전공 구분, syllabuses는 중복 제거된 최대 24개 과목의 근거입니다.
     주차 내용은 검색 키워드에 관련된 발췌입니다. 반환 범위를 넘겨 추론하지 마세요.
     """
     groups = search_courses_by_skills(
         skill_queries, main_major, double_major, include_ge, top_k_per_skill=8,
     )["results"]
+    candidate_limit = min(24, max(12, 5 * len(groups)))
     ranked_groups = []
     for group in groups:
         courses = group["courses"]
@@ -386,7 +391,7 @@ def find_courses_with_evidence(
             selected[candidate["base_code"]] = set()
     for rank in range(8):
         for courses in ranked_groups:
-            if rank < len(courses) and len(selected) < 12:
+            if rank < len(courses) and len(selected) < candidate_limit:
                 selected.setdefault(courses[rank]["base_code"], set())
 
     results = []
@@ -401,7 +406,7 @@ def find_courses_with_evidence(
                 selected[code].update(terms)
         results.append({"query": query, "courses": courses})
 
-    syllabuses = get_course_syllabuses(list(selected))["syllabuses"] if selected else []
+    syllabuses = compact_syllabuses(list(selected))
     for course in syllabuses:
         terms = selected[course["base_code"]]
         weeks = course["primary_weekly"]
