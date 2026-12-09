@@ -237,6 +237,25 @@ def validated_job_sources(items: Any) -> list[dict[str, str]]:
     return list(sources.values())
 
 
+def validated_job_evidence(items: Any, sources: list[dict[str, str]]) -> list[dict[str, str]]:
+    sources_by_url = {source["url"]: source for source in sources}
+    evidence = {}
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict):
+            continue
+        duty, url = item.get("duty"), item.get("url")
+        if not isinstance(duty, str) or not duty.strip() or not isinstance(url, str):
+            continue
+        try:
+            normalized = str(HttpUrl(url)).split("#", 1)[0]
+        except ValidationError:
+            continue
+        source = sources_by_url.get(normalized)
+        if source:
+            evidence.setdefault((normalized, duty.strip()), {**source, "duty": duty.strip()})
+    return list(evidence.values())
+
+
 def merge_recommended_courses(result: dict[str, Any]) -> dict[str, str]:
     """Keep one card per course and preserve its equivalent alternatives."""
     representatives = []
@@ -395,11 +414,12 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
 - 진로가 넓게 제시되면 실제 업무의 여러 영역을 고르게 다룬다. 관심사가 구체적이면 관련 업무에 우선순위를 주되, 그 일을 적용하는 데 필요한 인접 업무도 고려한다.
 
 [필수 절차]
-1. 답변에 업무가 구체적으로 드러나면 그 내용을 바로 분석하라. 회사나 최신 정보가 중요하거나 담당업무를 파악하기 어려울 때만 전체 진로를 한 검색어로 공개 웹에서 한 번 검색하라. 사이트를 고정하지 마라. 같은 검색 결과에서 직무가 가까운 공고 본문을 기본 {DEFAULT_JOB_SOURCES}개까지 열어라. 중복, 본문 접근 불가, 담당업무 누락으로 쓸 수 없는 공고가 있으면 같은 결과에서 해당 수만큼 보충하되, 열려고 시도한 공고가 총 {MAX_JOB_SOURCES}개에 도달하거나 유효한 공고가 {DEFAULT_JOB_SOURCES}개 모이면 멈춰라. 검색 결과가 부족하면 확보한 근거로 진행하라. 실제 참고한 담당업무 본문이 있는 공고만 job_sources에 제목과 원문 URL을 기록하라. 참고한 공고가 없으면 빈 배열로 둔다.
-   역량을 도출하면서 반복해서 확인되는 업무에 우선순위를 두고, 한 공고에서만 확인한 업무를 언급할 때는 해당 공고의 사례로 표현하라. 업무 일치 여부를 확인하는 별도 검색이나 도구 호출은 하지 마라. 학생의 답변과 실제 담당업무를 바탕으로 하드·소프트를 합쳐 핵심 역량은 기본 {DEFAULT_SKILL_COUNT}개, 최대 {MAX_SKILL_COUNT}개로 도출하라. 다른 업무를 수행하는 데 필요하거나 추천할 과목이 달라질 때만 역량을 추가하라. 유형별 개수를 강제하지 말고 유사한 역량은 합쳐라.
+1. 먼저 희망 직무의 채용공고를 공개 웹에서 한 번 검색하라. 채용 사이트나 회사 공식 채용 페이지에서 직무명과 '채용 담당업무'를 함께 검색하고, 특정 사이트로 한정하지 마라. 이름이 포괄적이면 검색어는 넓게 유지하고 신입·인턴 및 직무가 가까운 공고를 우선하라. 공고 본문을 기본 {DEFAULT_JOB_SOURCES}개까지 열고, 중복·접근 불가·담당업무 누락 시 같은 결과에서 보충하라. 유효한 공고가 {DEFAULT_JOB_SOURCES}개 모이거나 열람 시도 {MAX_JOB_SOURCES}개에 도달하면 멈춰라. 본문에서 담당업무를 읽은 공고만 job_sources에 기록하라.
+   첫 사이트에서 로그인 요구나 본문 누락이 나와도 검색 결과에 후보가 남아 있으면 다른 사이트의 공고 원문을 계속 열어라. 회사 채용 페이지, 대학 경력개발센터에 공개된 원문 공고, 채용 플랫폼을 모두 후보로 검토하라. 읽을 수 있는 담당업무가 확인될 때까지 같은 검색 결과에서 한도 내 다른 링크를 시도한 후 과목 검색으로 넘어가라.
+   반복해서 확인한 업무에 우선순위를 두고, 한 공고의 업무는 해당 공고의 사례로 설명하라. 확인한 담당업무와 요구 역량을 바탕으로 하드·소프트 합산 기본 {DEFAULT_SKILL_COUNT}개, 최대 {MAX_SKILL_COUNT}개를 도출하라. 역량마다 출발점인 공고 업무를 job_evidence의 duty에 요약하고 같은 공고의 URL을 넣어라. 확인한 공고가 없으면 job_sources와 job_evidence를 빈 배열로 남기고 학생 입력에 기반한 잠정 추천임을 표시하라.
 2. 직무에서 실제로 하는 일과 내리는 결정을 먼저 파악하라. 그 일을 수행하는 데 필요한 기초 지식, 분석·수행 방법, 직무 분야 지식, 결과 적용 중 관련 있는 내용을 서로 다른 학습 목표로 나눠라. 화면에 표시하는 역량 수는 유지하되, 학습 목표는 4~6개를 권장하며 필요에 따라 조정하라. 검색어 하나에 학습 목표 하나의 구체적인 강의 주제만 담아 `skill_queries` 한 배열로 `find_courses_with_evidence`를 정확히 한 번 호출하라. 앱에서 받은 전공명을 그대로 사용하며, 학과명이 없거나 불확실할 때만 `list_departments`를 호출하라.
 3. 각 학습 목표의 후보를 고르기 전에 `syllabuses`의 과목 제목을 모두 읽고 같은 주제를 가리키는 제목을 식별하라. 한·영 번역명, 띄어쓰기, 숫자·괄호, 'Introduction to', '개론', '입문'은 비교의 단서로 사용하라. 예를 들어 계량경제학(1), 계량경제학, Introduction to Econometrics는 코드나 학과가 달라도 함께 비교해야 한다. 개요와 주차별 내용이 같은 핵심 내용을 가르치면 하나만 대표로 고르고, 같은 목표에서 서로 대체할 수 있는 나머지 과목 코드는 대표의 alternative_codes에 넣어라. 제목이 비슷해도 심화 주제나 선후수강 근거가 구체적으로 다르면 별개로 선택할 수 있다. 대표는 학습 목표와의 관련성, 수강 조건, 학생 수준을 기준으로 고른다. 전체 목록에서 대체 과목은 추천 수에 넣지 말고 대표 코드만 learning_goals에 넣어라. 같은 대표가 여러 역량에 맞으면 related_skills에 기록하라. 근거가 있는 과목으로 핵심 학습 목표를 두루 충족시키고, 근거가 없는 목표는 course_codes를 빈 배열로 남겨라.
-4. 목표마다 최대 3개를 연결하라. 직접 가르치는 과목에 더해 필요한 기초, 다른 방법, 실습·응용 과목을 고려하라. 같은 과목이 여러 목표에서 근거를 제공하면 여러 목표에 연결할 수 있다. 과목 선택은 첫 강의계획서 응답에 들어 있는 후보만 대상으로 한다. 그 안에서 적합한 후보가 부족하면 확인된 개수로 마무리하라. 과목을 보충하기 위한 추가 도구 호출, 셸 명령, 로컬 파일 읽기는 하지 마라.
+4. 목표마다 최대 3개를 연결하라. 입문은 기초 개념, 심화는 방법·도구 연습, 실전은 실제 사례·프로젝트 적용을 기준으로 정하고, 배치 이유를 stage_reason에 남겨라. 권장 학년은 참고하고 선수과목은 명시된 경우만 언급하라. 직접 가르치는 과목에 더해 필요한 기초, 다른 방법, 실습·응용 과목을 고려하라. 같은 과목이 여러 목표에서 근거를 제공하면 여러 목표에 연결할 수 있다. 과목 선택은 첫 강의계획서 응답에 들어 있는 후보만 대상으로 한다. 그 안에서 적합한 후보가 부족하면 확인된 개수로 마무리하라. 과목을 보충하기 위한 추가 도구 호출, 셸 명령, 로컬 파일 읽기는 하지 마라.
 최종 응답으로 아래 형식의 JSON만 출력하라.
 
 {{
@@ -410,6 +430,7 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
     {{
       "name": "스킬명 (예: 국제통상법·계약)",
       "description": "이 스킬이 필요한 이유 1문장",
+      "job_evidence": [{{"url": "job_sources에 적은 원문 URL", "duty": "공고에서 확인한 담당업무 요약"}}],
       "courses": [
         {{
           "base_code": "과목코드",
@@ -419,6 +440,7 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
           "grade": "2",
           "credit": 3,
           "stage": "입문|심화|실전",
+          "stage_reason": "이 난이도에 배치한 강의계획서 근거",
           "rationale": "강의계획서 원문 기반 추천 이유 1~2문장",
           "related_skills": ["이 과목과 연결된 다른 역량 이름"],
           "alternative_codes": ["동일한 내용을 배우는 대체 과목 코드"],
@@ -431,6 +453,7 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
     {{
       "name": "스킬명 (예: 협상·설득 커뮤니케이션)",
       "description": "설명 1문장",
+      "job_evidence": [{{"url": "job_sources에 적은 원문 URL", "duty": "공고에서 확인한 담당업무 요약"}}],
       "courses": [ ...동일 구조... ]
     }}
   ]
@@ -443,10 +466,11 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
         parsed = extract_json_from_file_or_text(out_file, JOB_STATE["logs"])
         if not isinstance(parsed, dict):
             raise RuntimeError("스킬·과목 매칭 JSON 결과를 생성하지 못했습니다.")
+        job_sources = validated_job_sources(parsed.get("job_sources"))
         for key in ("hard_skills", "soft_skills"):
             skills = parsed.get(key)
             parsed[key] = [
-                {**skill, "courses": [
+                {**skill, "job_evidence": validated_job_evidence(skill.get("job_evidence"), job_sources), "courses": [
                     {**item, "related_skills": [
                         name for name in item.get("related_skills", []) if isinstance(name, str)
                     ] if isinstance(item.get("related_skills"), list) else []}
@@ -461,7 +485,6 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
         skill_count = len(parsed["hard_skills"]) + len(parsed["soft_skills"])
         if skill_count > MAX_SKILL_COUNT:
             raise RuntimeError(f"추천 역량이 한도인 {MAX_SKILL_COUNT}개를 초과했습니다. 기존 답변으로 다시 시도할 수 있습니다.")
-        job_sources = validated_job_sources(parsed.get("job_sources"))
         aliases = merge_recommended_courses(parsed)
         goals = parsed.get("learning_goals")
         learning_goals = [
@@ -947,7 +970,7 @@ function esc(value) {
 }
 let STATE = { departments: [], profile: {}, mines: [], job: {} };
 let CURRENT_VIEW = 'graph'; // 'graph' or mine_id
-let MINE_DISPLAY_MODE = 'skills'; // 'skills' (2열) or 'roadmap' (단계별)
+let MINE_DISPLAY_MODE = 'roadmap';
 let POLL_TIMER = null;
 
 async function refreshChatGPT() {
@@ -1071,7 +1094,7 @@ function renderCurrentView() {
   actions.innerHTML = mine.phase === 'completed' ? `
     <div class="flex rounded-lg border border-slate-700 overflow-hidden text-xs">
       <button onclick="MINE_DISPLAY_MODE='skills'; renderCurrentView()" class="px-2.5 py-1 ${MINE_DISPLAY_MODE==='skills'?'bg-emerald-500 text-slate-950 font-bold':'bg-slate-900 text-slate-300'}">하드/소프트 2열</button>
-      <button onclick="MINE_DISPLAY_MODE='roadmap'; renderCurrentView()" class="px-2.5 py-1 ${MINE_DISPLAY_MODE==='roadmap'?'bg-emerald-500 text-slate-950 font-bold':'bg-slate-900 text-slate-300'}">학년별 로드맵</button>
+      <button onclick="MINE_DISPLAY_MODE='roadmap'; renderCurrentView()" class="px-2.5 py-1 ${MINE_DISPLAY_MODE==='roadmap'?'bg-emerald-500 text-slate-950 font-bold':'bg-slate-900 text-slate-300'}">난이도별 로드맵</button>
     </div>
     <a href="/api/mines/${mine.id}/export.csv" class="rounded-lg bg-slate-800 border border-slate-700 px-3 py-1 text-xs font-semibold text-emerald-400">CSV</a>
   ` : '';
@@ -1129,6 +1152,11 @@ function renderMineDetail(mine) {
     const allCourses = [...(mine.hard_skills || []), ...(mine.soft_skills || [])]
       .flatMap(skill => skill.courses || []);
     const courseByCode = new Map(allCourses.map(course => [course.base_code, course]));
+    const showJobEvidence = skill => (skill.job_evidence || [])
+      .filter(item => /^https?:\/\//i.test(item.url)).map(item => `
+        <p class="mt-1 text-xs text-slate-400">${esc(item.duty)}
+          <a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer" class="underline">${esc(item.title)}</a>
+        </p>`).join('');
     html += `
       <div class="rounded-2xl bg-slate-900 border border-emerald-900/60 p-4">
         <div class="text-xs font-bold text-emerald-400">희망 진로에 맞춘 추천 전략</div>
@@ -1151,8 +1179,21 @@ function renderMineDetail(mine) {
                 `<li><a href="${esc(source.url)}" target="_blank" rel="noopener noreferrer" class="underline">${esc(source.title)}</a></li>`
               ).join('')}
             </ul>
-          </details>` : ''}
+          </details>` : mine.job_sources ? '<p class="mt-2 text-xs text-slate-400">담당업무를 확인한 채용공고가 없어 진로 입력을 바탕으로 추천했어요.</p>' : ''}
       </div>`;
+
+    if (MINE_DISPLAY_MODE === 'roadmap') {
+      html += `<div class="rounded-2xl bg-slate-900/80 border border-slate-800 p-4 space-y-4">
+        <h3 class="text-sm font-bold text-white">채용 업무와 필요한 역량</h3>
+        ${[['하드스킬', mine.hard_skills], ['소프트스킬', mine.soft_skills]].map(([label, skills]) =>
+          (skills || []).map(skill => `<div>
+            <div class="text-xs font-semibold text-emerald-400">${label} · ${esc(skill.name)}</div>
+            <p class="mt-1 text-xs text-slate-300">${esc(skill.description || '')}</p>
+            ${showJobEvidence(skill)}
+          </div>`).join('')
+        ).join('')}
+      </div>`;
+    }
 
     if (MINE_DISPLAY_MODE === 'skills') {
       // 스케치 그대로: [하드스킬] / [소프트스킬] 2열 배치
@@ -1166,6 +1207,7 @@ function renderMineDetail(mine) {
             <div class="space-y-2">
               <div class="text-sm font-bold text-slate-100">${idx + 1}. ${esc(sk.name)}</div>
               <p class="text-xs text-slate-400">${esc(sk.description || '')}</p>
+              ${showJobEvidence(sk)}
               <div class="space-y-2 pl-2 border-l-2 border-slate-800">
                 ${(sk.courses || []).map(c => `
                   <div onclick="openSyllabus(this.dataset.code)" data-code="${esc(c.base_code)}" class="cursor-pointer rounded-xl bg-slate-950 border border-slate-800 hover:border-emerald-500 p-3 transition">
@@ -1202,12 +1244,14 @@ function renderMineDetail(mine) {
       for (const [cat, key] of [['하드스킬', 'hard_skills'], ['소프트스킬', 'soft_skills']]) {
         for (const sk of (mine[key] || [])) {
           for (const c of (sk.courses || [])) {
-            allCourses.push({ ...c, skill_name: sk.name, skill_cat: cat });
+            const stage = stages.find(label => (c.stage || '').includes(label)) || '미분류';
+            allCourses.push({ ...c, stage, skill_name: sk.name, skill_cat: cat });
           }
         }
       }
+      if (allCourses.some(c => c.stage === '미분류')) stages.push('미분류');
       html += `<div class="space-y-4">` + stages.map(st => {
-        const list = allCourses.filter(c => (c.stage || '').includes(st));
+        const list = allCourses.filter(c => c.stage === st);
         return `
           <div class="rounded-2xl bg-slate-900/80 border border-slate-800 p-4">
             <h3 class="text-sm font-bold text-emerald-400 mb-3">${st} 단계 (${list.length}과목)</h3>
@@ -1220,6 +1264,8 @@ function renderMineDetail(mine) {
                   </div>
                   <div class="mt-1 text-xs text-slate-400">${esc(c.department)} · ${esc(c.grade || '-')}학년 · [${esc(c.skill_cat)}] ${esc(c.skill_name)}</div>
                   <p class="mt-1.5 text-xs text-slate-300">${esc(c.rationale || '')}</p>
+                  ${typeof c.stage_reason === 'string' && c.stage_reason ? `<p class="mt-1 text-xs text-slate-400">배치 근거 · ${esc(c.stage_reason)}</p>` : ''}
+                  ${c.caution ? `<p class="mt-1 text-xs text-amber-300">${esc(c.caution)}</p>` : ''}
                 </div>
               `).join('') || '<div class="text-xs text-slate-500">해당 단계 과목 없음</div>'}
             </div>
