@@ -87,9 +87,11 @@ def run_codex(prompt, out_file, phase):
         f"{prefix}.default_tools_approval_mode": "auto",
         f"{prefix}.env.HUFS_SEARCH_MODE": os.getenv("HUFS_SEARCH_MODE", "bm25"),
     }
+    use_tools = phase == "matching"
     settings = {
         **mcp_settings,
-        "web_search": "live",
+        f"{prefix}.enabled": use_tools,
+        "web_search": "live" if use_tools else "disabled",
         "model_reasoning_effort": "low",
     }
     token = CHATGPT.access_token()
@@ -359,7 +361,7 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
 {json.dumps(transcript, ensure_ascii=False)}
 
 [필수 절차]
-1. 전체 진로와 답변을 묶어 실제 담당업무를 한 번에 웹 검색하거나 직무를 분석하라. 특정 사이트를 정해 두거나 스킬마다 다시 웹 검색하지 마라. 학생의 답변과 실제 담당업무를 바탕으로 하드·소프트를 합쳐 핵심 역량은 기본 {DEFAULT_SKILL_COUNT}개, 최대 {MAX_SKILL_COUNT}개로 도출하라. 다른 업무를 수행하는 데 필요하거나 추천할 과목이 달라질 때만 역량을 추가하라. 유형별 개수를 강제하지 말고 유사한 역량은 합쳐라.
+1. 답변에 업무가 구체적으로 드러나면 그 내용을 바로 분석하라. 회사나 최신 정보가 중요하거나 담당업무를 파악하기 어려울 때만 전체 진로를 대상으로 웹 검색을 한 번 수행하라. 검색할 사이트를 고정하지 마라. 학생의 답변과 실제 담당업무를 바탕으로 하드·소프트를 합쳐 핵심 역량은 기본 {DEFAULT_SKILL_COUNT}개, 최대 {MAX_SKILL_COUNT}개로 도출하라. 다른 업무를 수행하는 데 필요하거나 추천할 과목이 달라질 때만 역량을 추가하라. 유형별 개수를 강제하지 말고 유사한 역량은 합쳐라.
 2. 하드·소프트 스킬의 학문 키워드를 한 배열에 담고 hufs-curator MCP의 `search_courses_by_skills`를 정확히 한 번 호출하라. 검색어는 스킬별로 넣고, 반환된 타전공 후보도 검토하라. 학과명이 불확실한 경우에만 `list_departments`를 호출하라.
 3. 검색 결과에서 유력한 과목(최대 12개)을 골라 `get_course_syllabuses`를 정확히 한 번 호출하라. 반환된 개요·주차별 발췌·수강 비고에서 근거를 확인한 뒤 추천을 바로 작성하라. 확인한 범위 안에서 8~12개를 목표로 하되 근거가 부족하면 더 적게 추천하라.
 최종 응답으로 아래 형식의 JSON만 출력하라.

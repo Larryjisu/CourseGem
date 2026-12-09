@@ -49,6 +49,7 @@ def run_plan_turn(executable, cwd, settings, token, prompt, timeout, progress):
             "clientInfo": {"name": "hufs_curator", "title": "HUFS Curator", "version": "3.1"},
         }})
         thread_id = turn_id = final = None
+        message_deltas = {}
         try:
             while time.monotonic() < deadline:
                 try:
@@ -76,6 +77,8 @@ def run_plan_turn(executable, cwd, settings, token, prompt, timeout, progress):
                     }})
                 elif mid == 3:
                     turn_id = message["result"]["turn"]["id"]
+                elif method == "item/agentMessage/delta" and params.get("threadId") == thread_id and params.get("turnId") == turn_id:
+                    message_deltas.setdefault(params["itemId"], []).append(params["delta"])
                 elif method == "item/completed" and params.get("threadId") == thread_id and params.get("turnId") == turn_id:
                     item = params.get("item", {})
                     if item.get("type") == "agentMessage":
@@ -85,8 +88,14 @@ def run_plan_turn(executable, cwd, settings, token, prompt, timeout, progress):
                 elif method == "turn/completed" and params.get("threadId") == thread_id:
                     if params["turn"]["id"] != turn_id:
                         continue
-                    if params["turn"]["status"] != "completed" or not final:
-                        raise RuntimeError("ChatGPT 플랜 요청이 완료되지 않았습니다. 앱 한도와 모델 사용 권한을 확인해 주세요.")
+                    if params["turn"]["status"] != "completed":
+                        error = params["turn"].get("error") or {}
+                        detail = " ".join(str(error.get("message") or "").replace(token, "[redacted]").split())[:240]
+                        raise RuntimeError(f"ChatGPT 플랜 요청 실패. {detail}" if detail else "ChatGPT 플랜 요청이 완료되지 않았습니다.")
+                    if not final and message_deltas:
+                        final = "".join(message_deltas[next(reversed(message_deltas))])
+                    if not final:
+                        raise RuntimeError("ChatGPT 플랜이 응답 본문을 반환하지 않았습니다.")
                     return final
             raise RuntimeError("ChatGPT 플랜 요청이 제한 시간을 초과했습니다.")
         finally:
