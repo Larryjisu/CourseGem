@@ -53,6 +53,42 @@ def load_metadata(index_dir=INDEX_DIR):
         return json.load(source)
 
 
+class E5Encoder:
+    """Run the official CPU ONNX export with E5's mean pooling."""
+
+    def __init__(self):
+        import onnxruntime as ort
+        from huggingface_hub import hf_hub_download
+        from huggingface_hub.errors import LocalEntryNotFoundError
+        from tokenizers import Tokenizer
+
+        def model_file(filename):
+            try:
+                return hf_hub_download(EMBED_MODEL_NAME, filename, local_files_only=True, token=False)
+            except LocalEntryNotFoundError:
+                return hf_hub_download(EMBED_MODEL_NAME, filename, token=False, etag_timeout=5)
+
+        self.tokenizer = Tokenizer.from_file(model_file("tokenizer.json"))
+        self.tokenizer.enable_truncation(max_length=512)
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = min(os.cpu_count() or 1, 4)
+        self.session = ort.InferenceSession(
+            model_file("onnx/model.onnx"), sess_options=options, providers=["CPUExecutionProvider"],
+        )
+        self.inputs = [item.name for item in self.session.get_inputs()]
+
+    def encode(self, query: str) -> np.ndarray:
+        tokens = self.tokenizer.encode(f"query: {query}")
+        values = {
+            "input_ids": tokens.ids, "attention_mask": tokens.attention_mask,
+            "token_type_ids": tokens.type_ids,
+        }
+        inputs = {name: np.array([values[name]], dtype=np.int64) for name in self.inputs}
+        hidden = self.session.run(["last_hidden_state"], inputs)[0][0]
+        pooled = hidden[np.asarray(tokens.attention_mask, dtype=bool)].mean(axis=0)
+        return pooled / np.linalg.norm(pooled)
+
+
 class LocalCourseIndex:
     """최초 도구 호출 시 한 번만 인덱스와 E5-small 모델을 메모리에 로드."""
 
@@ -65,10 +101,15 @@ class LocalCourseIndex:
         self.kiwi = Kiwi()
         self.embed_model = None
         if os.getenv("HUFS_SEARCH_MODE", "hybrid") == "hybrid":
-            self.embeddings = np.load(index_dir / "embeddings.npy")
-            with redirect_stdout(sys.stderr):
-                from sentence_transformers import SentenceTransformer
-                self.embed_model = SentenceTransformer(EMBED_MODEL_NAME)
+            try:
+                self.embeddings = np.load(index_dir / "embeddings.npy")
+                if self.embeddings.shape != (len(self.courses), 384):
+                    raise ValueError("Course embeddings do not match the index.")
+                with redirect_stdout(sys.stderr):
+                    self.embed_model = E5Encoder()
+            except Exception as error:
+                print(f"[HUFS-MCP] E5 unavailable. Using BM25 ({type(error).__name__}).", file=sys.stderr)
+        self.search_mode = "hybrid" if self.embed_model is not None else "bm25"
         print(f"[HUFS-MCP] Loaded {len(self.courses)} courses.", file=sys.stderr)
 
     def _tokenize(self, text: str) -> list[str]:
@@ -92,11 +133,7 @@ class LocalCourseIndex:
         dense_scores = None
         if self.embed_model is not None:
             with redirect_stdout(sys.stderr):
-                q_vec = self.embed_model.encode(
-                    [f"query: {skill_query}"],
-                    normalize_embeddings=True,
-                    show_progress_bar=False,
-                )[0]
+                q_vec = self.embed_model.encode(skill_query)
             dense_scores = self.embeddings @ q_vec
         q_tokens = self._tokenize(skill_query)
         bm25_scores = self.bm25.get_scores(q_tokens) if q_tokens else np.zeros(len(self.courses))
@@ -374,7 +411,7 @@ def find_courses_with_evidence(
             reverse=True,
         )[:4]
         course["primary_weekly"] = [week for _, week in sorted(best_weeks)]
-    return {"results": results, "syllabuses": syllabuses}
+    return {"results": results, "syllabuses": syllabuses, "search_mode": get_index().search_mode}
 
 
 @mcp.tool()

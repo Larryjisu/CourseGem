@@ -85,7 +85,7 @@ def run_codex(prompt, out_file, phase):
         f"{prefix}.env_vars": ["HF_HOME", "HF_HUB_OFFLINE", "OMP_NUM_THREADS", "MKL_NUM_THREADS"],
         f"{prefix}.enabled_tools": ["list_departments", "find_courses_with_evidence"],
         f"{prefix}.default_tools_approval_mode": "auto",
-        f"{prefix}.env.HUFS_SEARCH_MODE": os.getenv("HUFS_SEARCH_MODE", "bm25"),
+        f"{prefix}.env.HUFS_SEARCH_MODE": os.getenv("HUFS_SEARCH_MODE", "hybrid"),
     }
     use_tools = phase == "matching"
     settings = {

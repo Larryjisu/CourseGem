@@ -27,7 +27,7 @@ internal static class Program
 
             string python = Path.Combine(directory, ".venv", "Scripts", "pythonw.exe");
             bool ready = File.Exists(python) &&
-                         File.Exists(Path.Combine(directory, ".venv", "hufs-ready"));
+                         File.Exists(Path.Combine(directory, ".venv", "hufs-ready-onnx"));
             var start = new ProcessStartInfo
             {
                 FileName = ready ? python : Path.Combine(Environment.SystemDirectory, "cmd.exe"),

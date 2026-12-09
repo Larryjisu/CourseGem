@@ -25,11 +25,11 @@ if errorlevel 1 (
 if errorlevel 1 goto failed
 
 :install
-if exist ".venv\hufs-ready" goto run
+if exist ".venv\hufs-ready-onnx" goto run
 echo [최초 1회] 필요한 파이썬 패키지를 설치 중입니다...
 ".venv\Scripts\python.exe" -m pip install -r requirements.txt
 if errorlevel 1 goto failed
-type nul > ".venv\hufs-ready"
+type nul > ".venv\hufs-ready-onnx"
 
 :run
 if /i "%~1"=="--console" (
