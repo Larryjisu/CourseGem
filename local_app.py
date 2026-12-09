@@ -238,6 +238,42 @@ def validated_job_sources(items: Any) -> list[dict[str, str]]:
     return list(sources.values())
 
 
+def merge_recommended_courses(result: dict[str, Any]) -> dict[str, str]:
+    """Keep one card per course or substantially identical syllabus."""
+    representatives = []
+    aliases = {}
+    for key in ("hard_skills", "soft_skills"):
+        for skill in result.get(key, []):
+            unique = []
+            for course in skill.get("courses", []):
+                code = course["base_code"]
+                syllabus = COURSE_BY_CODE.get(code, {})
+                weeks = {
+                    re.sub(r"[^\w]", "", entry["content"].casefold())
+                    for entry in syllabus.get("primary_weekly", [])
+                    if len(entry.get("content") or "") >= 12
+                }
+                for existing, existing_weeks in representatives:
+                    same_code = code == existing["base_code"]
+                    shared = len(weeks & existing_weeks)
+                    same_content = shared >= 5 and shared >= 0.85 * max(len(weeks), len(existing_weeks))
+                    if same_code or same_content:
+                        existing["related_skills"] = list(dict.fromkeys([
+                            *existing["related_skills"], skill["name"], *course.get("related_skills", []),
+                        ]))
+                        aliases[code] = existing["base_code"]
+                        break
+                else:
+                    course["related_skills"] = list(dict.fromkeys([
+                        skill["name"], *course.get("related_skills", []),
+                    ]))
+                    aliases[code] = code
+                    representatives.append((course, weeks))
+                    unique.append(course)
+            skill["courses"] = unique
+    return aliases
+
+
 def load_store() -> dict[str, Any]:
     if not MINES_FILE.exists():
         default = {
@@ -266,6 +302,8 @@ def load_store() -> dict[str, Any]:
         phase = mine["phase"]
         if phase == "completed" and not has_indexed_courses(mine):
             mine.update(phase="failed", retry_phase="matching")
+        elif phase == "completed":
+            merge_recommended_courses(mine)
         if phase in {"clarifying", "matching"} and not (
             JOB_STATE["running"] and JOB_STATE["mine_id"] == mine["id"]
         ):
@@ -413,13 +451,14 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
 [필수 절차]
 1. 답변에 업무가 구체적으로 드러나면 그 내용을 바로 분석하라. 회사나 최신 정보가 중요하거나 담당업무를 파악하기 어려울 때만 전체 진로를 한 검색어로 공개 웹에서 한 번 검색하라. 사이트를 고정하지 마라. 같은 검색 결과에서 직무가 가까운 공고 본문을 기본 {DEFAULT_JOB_SOURCES}개까지 열어라. 중복, 본문 접근 불가, 담당업무 누락으로 쓸 수 없는 공고가 있으면 같은 결과에서 해당 수만큼 보충하되, 열려고 시도한 공고가 총 {MAX_JOB_SOURCES}개에 도달하거나 유효한 공고가 {DEFAULT_JOB_SOURCES}개 모이면 멈춰라. 검색 결과가 부족하면 확보한 근거로 진행하라. 실제 참고한 담당업무 본문이 있는 공고만 job_sources에 제목과 원문 URL을 기록하라. 참고한 공고가 없으면 빈 배열로 둔다.
    역량을 도출하면서 반복해서 확인되는 업무에 우선순위를 두고, 한 공고에서만 확인한 업무를 언급할 때는 해당 공고의 사례로 표현하라. 업무 일치 여부를 확인하는 별도 검색이나 도구 호출은 하지 마라. 학생의 답변과 실제 담당업무를 바탕으로 하드·소프트를 합쳐 핵심 역량은 기본 {DEFAULT_SKILL_COUNT}개, 최대 {MAX_SKILL_COUNT}개로 도출하라. 다른 업무를 수행하는 데 필요하거나 추천할 과목이 달라질 때만 역량을 추가하라. 유형별 개수를 강제하지 말고 유사한 역량은 합쳐라.
-2. 하드·소프트 스킬의 학문 키워드를 한 배열에 담고 `find_courses_with_evidence`를 정확히 한 번 호출하라. 앱에서 받은 전공명을 그대로 사용하며, 학과명이 없거나 불확실할 때만 `list_departments`를 호출하라.
-3. 한 응답에 담긴 스킬별 후보와 강의계획서 근거를 검토한 뒤 최종 추천을 작성하라. `syllabuses`에서 내용이 확인되는 과목만 추천하라. 8~12개를 목표로 하되 근거가 부족하면 더 적게 추천하라. 근거는 확인된 개요나 주차별 내용으로 짧게 작성하라.
+2. 직무에서 실제로 하는 일과 내리는 결정을 먼저 파악하라. 그 일을 수행하는 데 필요한 기초 지식, 분석·수행 방법, 직무 분야 지식, 결과 적용 중 관련 있는 내용을 서로 다른 학습 목표로 나눠라. 화면에 표시하는 역량 수는 유지하되, 학습 목표는 4~6개를 권장하며 필요에 따라 조정하라. 검색어 하나에 학습 목표 하나의 구체적인 강의 주제만 담아 `skill_queries` 한 배열로 `find_courses_with_evidence`를 정확히 한 번 호출하라. 앱에서 받은 전공명을 그대로 사용하며, 학과명이 없거나 불확실할 때만 `list_departments`를 호출하라.
+3. `syllabuses`에서 근거가 확인되는 과목으로 핵심 학습 목표를 먼저 두루 충족시켜라. 이후에 다른 내용을 배우는 과목을 필요할 때만 추가하라. 같은 코드는 한 번만 출력하고 관련 역량을 related_skills에 함께 넣어라. 코드나 이름이 달라도 배우는 내용이 겹치면 수강 가능성과 현재 학년을 고려해 하나만 선택하라. 순서대로 들을 근거가 있고 배우는 내용이 다른 경우에만 입문과 심화를 모두 추천하라. 근거는 개요나 주차별 내용에서 짧게 작성하라. 검색한 목표 각각을 learning_goals에 기록하고, 근거가 있는 추천 과목이 없으면 course_codes를 빈 배열로 둬라.
 최종 응답으로 아래 형식의 JSON만 출력하라.
 
 {{
   "summary": "1Q~3Q 답변을 바탕으로 도출한 수강 전략 2~3문장",
   "job_sources": [{{"title": "실제 참고한 채용공고 제목", "url": "https://원문-링크"}}],
+  "learning_goals": [{{"name": "학습 목표", "course_codes": ["해당 목표를 충족하는 최종 추천 과목 코드"]}}],
   "hard_skills": [
     {{
       "name": "스킬명 (예: 국제통상법·계약)",
@@ -434,6 +473,7 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
           "credit": 3,
           "stage": "입문|심화|실전",
           "rationale": "강의계획서 원문 기반 추천 이유 1~2문장",
+          "related_skills": ["이 과목과 연결된 다른 역량 이름"],
           "caution": "수강제한 비고 (없으면 빈 문자열)"
         }}
       ]
@@ -459,18 +499,31 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
             skills = parsed.get(key)
             parsed[key] = [
                 {**skill, "courses": [
-                    item for item in (skill.get("courses") or [])
+                    {**item, "related_skills": [
+                        name for name in item.get("related_skills", []) if isinstance(name, str)
+                    ] if isinstance(item.get("related_skills"), list) else []}
+                    for item in (skill.get("courses") or [])
                     if isinstance(item, dict) and isinstance(item.get("base_code"), str)
                     and item["base_code"] in COURSE_BY_CODE
                     and COURSE_BY_CODE[item["base_code"]].get("is_active", True)
                 ]}
                 for skill in (skills if isinstance(skills, list) else [])
-                if isinstance(skill, dict)
+                if isinstance(skill, dict) and isinstance(skill.get("name"), str)
             ]
         skill_count = len(parsed["hard_skills"]) + len(parsed["soft_skills"])
         if skill_count > MAX_SKILL_COUNT:
             raise RuntimeError(f"추천 역량이 한도인 {MAX_SKILL_COUNT}개를 초과했습니다. 기존 답변으로 다시 시도할 수 있습니다.")
         job_sources = validated_job_sources(parsed.get("job_sources"))
+        aliases = merge_recommended_courses(parsed)
+        goals = parsed.get("learning_goals")
+        learning_goals = [
+            {"name": goal["name"].strip(), "course_codes": list(dict.fromkeys(
+                aliases[code] for code in goal["course_codes"] if isinstance(code, str) and code in aliases
+            ))}
+            for goal in (goals if isinstance(goals, list) else [])
+            if isinstance(goal, dict) and isinstance(goal.get("name"), str) and goal["name"].strip()
+            and isinstance(goal.get("course_codes"), list)
+        ]
         if not has_indexed_courses(parsed):
             raise RuntimeError("강의계획서에서 확인할 수 있는 과목을 찾지 못했습니다. 답변은 저장되었으며 과목 검색을 다시 시도할 수 있습니다.")
 
@@ -481,6 +534,7 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
                     m["phase"] = "completed"
                     m["summary"] = parsed.get("summary", "")
                     m["job_sources"] = job_sources
+                    m["learning_goals"] = learning_goals
                     m["timing_summary"] = next(
                         (line for line in reversed(JOB_STATE["logs"]) if line.startswith(RecommendationTiming.prefix)),
                         "",
@@ -1165,11 +1219,23 @@ function renderMineDetail(mine) {
 
   // Phase 2 완료 결과
   if (mine.phase === 'completed') {
+    const allCourses = [...(mine.hard_skills || []), ...(mine.soft_skills || [])]
+      .flatMap(skill => skill.courses || []);
+    const courseByCode = new Map(allCourses.map(course => [course.base_code, course]));
     html += `
       <div class="rounded-2xl bg-slate-900 border border-emerald-900/60 p-4">
         <div class="text-xs font-bold text-emerald-400">답변을 바탕으로 만든 추천 전략</div>
         <p class="mt-1.5 text-sm text-slate-200 leading-relaxed">${esc(mine.summary || '')}</p>
         ${mine.timing_summary ? `<p class="mt-2 text-xs text-slate-400">${esc(mine.timing_summary)}</p>` : ''}
+        ${mine.learning_goals?.length ? `
+          <div class="mt-3 text-xs text-slate-300">
+            <div class="font-semibold">학습 목표별 추천</div>
+            <ul class="mt-1 space-y-1">${mine.learning_goals.map(goal => `
+              <li>${esc(goal.name)} · ${goal.course_codes.map(code => courseByCode.get(code))
+                .filter(Boolean).map(course => `<button class="underline" data-code="${esc(course.base_code)}" onclick="openSyllabus(this.dataset.code)">${esc(course.course_name)}</button>`)
+                .join(' · ') || '근거가 확인된 추천 과목 없음'}</li>
+            `).join('')}</ul>
+          </div>` : ''}
         ${mine.job_sources?.length ? `
           <details class="mt-2 text-xs text-slate-300">
             <summary>참고한 채용공고 ${mine.job_sources.length}개</summary>
@@ -1202,9 +1268,12 @@ function renderMineDetail(mine) {
                     </div>
                     <div class="mt-1 text-[11px] text-slate-400">${esc(c.department)} · ${esc(c.grade || '-')}학년 · ${esc(c.credit || '-')}학점 · <span class="text-emerald-400">${esc(c.stage || '')}</span></div>
                     <p class="mt-1.5 text-xs text-slate-300 leading-relaxed">${esc(c.rationale || '')}</p>
+                    ${c.related_skills?.length > 1 ? `<p class="mt-1 text-xs text-slate-400">관련 역량 · ${esc(c.related_skills.join(' · '))}</p>` : ''}
                     ${c.caution ? `<p class="mt-1 text-[11px] text-amber-300">⚠ ${esc(c.caution)}</p>` : ''}
                   </div>
-                `).join('') || '<div class="text-xs text-slate-500">매칭 과목 없음</div>'}
+                `).join('') || `<div class="text-xs text-slate-500">${allCourses
+                  .filter(course => course.related_skills?.includes(sk.name))
+                  .map(course => esc(course.course_name)).join(' · ') || '매칭 과목 없음'}</div>`}
               </div>
             </div>
           `).join('')}
@@ -1283,8 +1352,13 @@ function renderGraph() {
       mine: m,
     });
 
+    const allCourses = [...(m.hard_skills || []), ...(m.soft_skills || [])]
+      .flatMap(skill => skill.courses || []);
     const addSkill = (sk, cat) => {
       const skillId = `skill_${sk.name.trim()}`;
+      const courses = allCourses.filter(course => course.related_skills
+        ? course.related_skills.includes(sk.name)
+        : (sk.courses || []).includes(course));
       if (!nodesMap.has(skillId)) {
         nodesMap.set(skillId, {
           id: skillId,
@@ -1295,11 +1369,12 @@ function renderGraph() {
           color: cat === '하드스킬' ? '#34d399' : '#818cf8',
           radius: 11,
           description: sk.description || '',
-          courses: [...(sk.courses || [])],
+          courses,
         });
       } else {
         const existing = nodesMap.get(skillId);
-        existing.courses = [...existing.courses, ...(sk.courses || [])];
+        const existingCodes = new Set(existing.courses.map(course => course.base_code));
+        existing.courses.push(...courses.filter(course => !existingCodes.has(course.base_code)));
         existing.radius = Math.min(18, existing.radius + 3);
       }
       links.push({ source: m.id, target: skillId, color });

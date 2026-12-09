@@ -324,13 +324,15 @@ def find_courses_with_evidence(
     double_major: str | None = None,
     include_ge: bool = False,
 ) -> dict[str, Any]:
-    """스킬 전체를 한 번에 검색하고, 후보별 강의계획서 근거를 함께 반환합니다.
+    """학습 목표를 한 번에 검색하고, 후보별 강의계획서 근거를 함께 반환합니다.
 
-    각 스킬의 학문 키워드를 skill_queries에 하나씩 전달하세요.
-    results는 스킬별 후보 코드와 전공 구분, syllabuses는 중복 제거된 최대 12개 과목의 근거입니다.
+    skill_queries에 학습 목표별 학문 키워드를 넣으세요. 한 스킬에 학습 목표가 여러 개일 수 있습니다.
+    results는 검색어별 후보 코드와 전공 구분, syllabuses는 중복 제거된 최대 12개 과목의 근거입니다.
     주차 내용은 검색 키워드에 관련된 발췌입니다. 반환 범위를 넘겨 추론하지 마세요.
     """
-    groups = search_courses_by_skills(skill_queries, main_major, double_major, include_ge)["results"]
+    groups = search_courses_by_skills(
+        skill_queries, main_major, double_major, include_ge, top_k_per_skill=8,
+    )["results"]
     ranked_groups = []
     for group in groups:
         courses = group["courses"]
@@ -340,7 +342,12 @@ def find_courses_with_evidence(
         ranked_groups.append(courses)
 
     selected = {}
-    for rank in range(5):
+    # Give each query a chance to contribute a distinct candidate before filling the remaining slots.
+    for courses in ranked_groups:
+        candidate = next((course for course in courses if course["base_code"] not in selected), None)
+        if candidate:
+            selected[candidate["base_code"]] = set()
+    for rank in range(8):
         for courses in ranked_groups:
             if rank < len(courses) and len(selected) < 12:
                 selected.setdefault(courses[rank]["base_code"], set())
@@ -411,7 +418,7 @@ def curate_career_roadmap(
 
 [실행 절차]
 1. **직무 역량 분해 (웹서칭 활용):** 웹 검색이 가능하고 담당업무를 확인해야 하면 희망 진로 전체를 한 번만 검색하세요. 가까운 채용공고 본문을 기본 3개까지 열고, 중복·접근 불가·담당업무 누락 시 같은 검색 결과에서 보충하되 총 5개까지만 열어 보세요. 유효한 공고가 3개 모이면 멈추세요. 반복해서 확인된 업무에 우선순위를 두어 '{career_goal}'에 필요한 핵심 역량을 하드·소프트 합산 기본 3개, 최대 5개로 정의하세요. 다른 업무에 필요하거나 연결할 과목이 달라질 때만 역량을 추가하세요. 하드·소프트의 비율은 실제 업무를 따르세요.
-2. **과목 검색과 근거 조회:** 학과명을 확인한 뒤, 스킬별 검색어를 하나의 배열로 묶어 `find_courses_with_evidence`를 한 번만 호출하세요.
+2. **과목 검색과 근거 조회:** 직무에 필요한 준비 지식, 수행 방법, 분야 지식, 결과를 활용하는 방법을 살펴보고 직무에 맞는 학습 목표로 나누세요. 학습 목표별 검색어를 하나의 배열로 묶어 `find_courses_with_evidence`를 한 번만 호출하세요. 같은 과목은 하나만 추천하고, 목록 전체가 핵심 목표를 고르게 다루는지 확인하세요.
 3. **추천 근거 확인:** 반환된 타전공 후보, 개요·주차별 발췌·수강 비고를 검토하세요. 확인할 수 있는 근거가 있는 과목만 선정하세요.
 4. **난도·학년별 로드맵 작성:**
    - **① 스킬-과목 매핑 표** (하드/소프트 스킬별로 어떤 과목이 어떤 주차 내용으로 연결되는지 원문 인용)
