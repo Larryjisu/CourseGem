@@ -242,6 +242,10 @@ def validated_job_sources(items: Any) -> list[dict[str, str]]:
             raise RuntimeError("채용공고 원문 링크가 올바르지 않습니다.") from error
         if link.username or link.password:
             raise RuntimeError("채용공고 원문 링크가 올바르지 않습니다.")
+        domains = ("linkareer.com", "inthiswork.com", "wanted.co.kr", "zighang.com", "jumpit.saramin.co.kr")
+        host = link.host or ""
+        if not any(host == domain or host.endswith("." + domain) for domain in domains):
+            raise RuntimeError("채용공고는 링커리어·인디스워크·원티드·직행·점핏에서 확인해 주세요.")
         normalized = str(link).split("#", 1)[0]
         source = {"title": title.strip(), "url": normalized}
         if item.get("basis") in ("본문", "검색 결과 발췌"):
@@ -432,8 +436,8 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
 [필수 절차]
 - 과목 검색어에는 강의계획서에 나올 수업 활동, 분석 방법, 과제 또는 산출물을 넣어라. 예를 들어 '리서치 결과를 전달한다'는 업무는 '사례 분석 보고서 작성'이나 '팀 프로젝트 발표·토론'으로 찾는다. 분야가 과제의 적합성을 좌우하면 '시장조사 보고서 작성'처럼 주제도 함께 넣어라. 여러 활동이 필요하면 검색어를 나눠 같은 호출에 넣어라.
 - 과목을 고를 때는 먼저 각 목표에서 수업 근거가 가장 강한 과목 한 개씩을 확보하라. 그다음 목표에 도움이 되는 다른 방법, 기초, 실습을 제공할 때만 최대 두 과목을 더 골라라. 같은 내용을 가르치는 과목은 대체 과목으로 연결하라. 직접 후보가 없어도 수업 활동이 업무에 옮겨 쓰일 수 있으면 근거와 적용 범위를 설명하고, 확인된 근거가 약하면 비워라.
-1. 먼저 희망 직무의 채용공고를 공개 웹에서 한 번 검색하라. 채용 사이트나 회사 공식 채용 페이지에서 직무명과 '채용 담당업무'를 함께 검색하고, 특정 사이트로 한정하지 마라. 이름이 포괄적이면 검색어는 넓게 유지하고 신입·인턴 및 직무가 가까운 공고를 우선하라. 공고 본문을 기본 {DEFAULT_JOB_SOURCES}개까지 열고, 중복·접근 불가·담당업무 누락 시 같은 결과에서 보충하라. 유효한 공고가 {DEFAULT_JOB_SOURCES}개 모이거나 열람 시도 {MAX_JOB_SOURCES}개에 도달하면 멈춰라. 담당업무를 확인한 공고만 job_sources에 기록하라.
-   학생이 공고 링크를 넣었으면 먼저 열어 담당업무를 읽고, 담당업무를 읽을 수 있으면 입력된 공고를 근거로 진행하라. 첫 사이트에서 본문을 읽을 수 없으면 회사 채용 페이지, 대학 경력개발센터, 채용 플랫폼에 올라온 다른 공고를 검토하라. 검색 결과에 특정 공고의 담당업무 본문이 직접 인용되어 있고 제목과 공고 링크가 함께 확인되면 그 발췌도 근거로 사용할 수 있다. 제목·키워드만 보고 업무를 추정하지 마라. job_sources의 basis에 "본문" 또는 "검색 결과 발췌"를 기록하라.
+1. 먼저 희망 직무의 채용공고를 공개 웹에서 한 번 검색하라. 링커리어(linkareer.com), 인디스워크(inthiswork.com), 원티드(wanted.co.kr), 직행(zighang.com), 점핏(jumpit.saramin.co.kr)에서만 찾는다. 직무명과 '채용 담당업무' 뒤에 (site:linkareer.com OR site:inthiswork.com OR site:wanted.co.kr OR site:zighang.com OR site:jumpit.saramin.co.kr)를 붙여 한 번 검색하라. 이름이 포괄적이면 검색어는 넓게 유지하고 신입·인턴 및 직무가 가까운 공고를 우선하라. 공고 본문을 기본 {DEFAULT_JOB_SOURCES}개까지 열고, 중복·접근 불가·담당업무 누락 시 같은 결과에서 보충하라. 유효한 공고가 {DEFAULT_JOB_SOURCES}개 모이거나 열람 시도 {MAX_JOB_SOURCES}개에 도달하면 멈춰라. 담당업무를 확인한 공고만 job_sources에 기록하라.
+   학생이 위 5개 사이트의 공고 링크를 넣었으면 먼저 열어 담당업무를 읽고, 담당업무를 읽을 수 있으면 입력된 공고를 근거로 진행하라. 첫 사이트에서 본문을 읽을 수 없으면 위 5개 사이트의 다른 공고를 같은 검색 결과에서 검토하라. 검색 결과에 특정 공고의 담당업무 본문이 직접 인용되어 있고 제목과 공고 링크가 함께 확인되면 그 발췌도 근거로 사용할 수 있다. 제목·키워드만 보고 업무를 추정하지 마라. job_sources의 basis에 "본문" 또는 "검색 결과 발췌"를 기록하라.
    반복해서 확인한 업무에 우선순위를 두고, 한 공고의 업무는 해당 공고의 사례로 설명하라. 확인한 담당업무와 요구 역량을 바탕으로 하드·소프트 합산 기본 {DEFAULT_SKILL_COUNT}개, 최대 {MAX_SKILL_COUNT}개를 도출하라. 역량마다 출발점인 공고 업무를 job_evidence의 duty에 요약하고 같은 공고의 URL을 넣어라. 확인한 공고가 없으면 job_sources와 job_evidence를 빈 배열로 남기고 학생 입력에 기반한 잠정 추천임을 표시하라.
 2. 직무에서 실제로 하는 일과 내리는 결정을 먼저 파악하라. 그 일을 수행하는 데 필요한 기초 지식, 분석·수행 방법, 직무 분야 지식, 결과 적용 중 관련 있는 내용을 서로 다른 학습 목표로 나눠라. 화면에 표시하는 역량 수는 유지하되, 학습 목표는 4~6개를 권장하며 필요에 따라 조정하라. 검색어 하나에 학습 목표 하나의 구체적인 강의 주제만 담아 `skill_queries` 한 배열로 `find_courses_with_evidence`를 정확히 한 번 호출하라. 앱에서 받은 전공명을 그대로 사용하며, 학과명이 없거나 불확실할 때만 `list_departments`를 호출하라.
 3. 각 학습 목표의 후보를 고르기 전에 `syllabuses`의 과목 제목을 모두 읽고 같은 주제를 가리키는 제목을 식별하라. 한·영 번역명, 띄어쓰기, 숫자·괄호, 'Introduction to', '개론', '입문'은 비교의 단서로 사용하라. 예를 들어 계량경제학(1), 계량경제학, Introduction to Econometrics는 코드나 학과가 달라도 함께 비교해야 한다. 개요와 주차별 내용이 같은 핵심 내용을 가르치면 하나만 대표로 고르고, 같은 목표에서 서로 대체할 수 있는 나머지 과목 코드는 대표의 alternative_codes에 넣어라. 제목이 비슷해도 심화 주제나 선후수강 근거가 구체적으로 다르면 별개로 선택할 수 있다. 대표는 학습 목표와의 관련성, 수강 조건, 학생 수준을 기준으로 고른다. 전체 목록에서 대체 과목은 추천 수에 넣지 말고 대표 코드만 learning_goals에 넣어라. 같은 대표가 여러 역량에 맞으면 related_skills에 기록하라. 근거가 있는 과목으로 핵심 학습 목표를 두루 충족시키고, 근거가 없는 목표는 course_codes를 빈 배열로 남겨라.
