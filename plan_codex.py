@@ -64,7 +64,7 @@ class RecommendationTiming:
         ])
 
 
-def run_plan_turn(executable, cwd, settings, token, prompt, timeout, progress, on_tool_completed=None):
+def run_plan_turn(executable, cwd, settings, token, prompt, timeout, progress):
     provider = "model_providers.openai_chatgpt_plan"
     configuration = {
         "model_provider": "openai_chatgpt_plan",
@@ -141,8 +141,6 @@ def run_plan_turn(executable, cwd, settings, token, prompt, timeout, progress, o
                 elif method in {"item/started", "item/completed"} and params.get("threadId") == thread_id and params.get("turnId") == turn_id:
                     item = params.get("item", {})
                     completed = method == "item/completed"
-                    if completed and on_tool_completed:
-                        on_tool_completed(item)
                     kind = timing.observe(item, completed)
                     if completed and item.get("type") == "agentMessage":
                         final = item.get("text")

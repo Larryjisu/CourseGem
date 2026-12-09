@@ -62,34 +62,7 @@ def serialized(handler):
     return wrapped
 
 
-def record_course_queries(item: dict[str, Any], searches: list[dict[str, Any]]) -> None:
-    if (
-        item.get("type") not in {"mcpToolCall", "mcp_tool_call"}
-        or item.get("server") != "hufs-curator"
-        or item.get("tool") != "find_courses_with_evidence"
-        or item.get("error")
-        or item.get("status") != "completed"
-    ):
-        return
-    arguments = item.get("arguments")
-    if isinstance(arguments, str):
-        try:
-            arguments = json.loads(arguments)
-        except ValueError:
-            return
-    if not isinstance(arguments, dict):
-        return
-    queries, names = arguments.get("skill_queries"), arguments.get("goal_names")
-    if not isinstance(queries, list) or not isinstance(names, list) or len(queries) != len(names):
-        return
-    searches[:] = [
-        {"goal_id": index, "query": query.strip(), "name": name.strip()}
-        for index, (query, name) in enumerate(zip(queries, names), start=1)
-        if isinstance(query, str) and query.strip() and isinstance(name, str) and name.strip()
-    ]
-
-
-def run_codex(prompt, out_file, phase, searches=None):
+def run_codex(prompt, out_file, phase):
     executable = os.getenv("HUFS_CODEX")
     if not executable and os.name == "nt":
         npm_bin = Path(os.getenv("APPDATA", "")) / "npm" / "node_modules" / "@openai" / "codex" / "node_modules" / "@openai"
@@ -115,10 +88,6 @@ def run_codex(prompt, out_file, phase, searches=None):
         f"{prefix}.env.HUFS_SEARCH_MODE": os.getenv("HUFS_SEARCH_MODE", "hybrid"),
     }
     use_tools = phase == "matching"
-    def capture(item):
-        if searches is not None:
-            record_course_queries(item, searches)
-
     settings = {
         **mcp_settings,
         f"{prefix}.enabled": use_tools,
@@ -131,8 +100,7 @@ def run_codex(prompt, out_file, phase, searches=None):
         reply = run_plan_turn(executable, BASE_DIR, {
             **settings,
             "shell_environment_policy.exclude": ["ACCESS_TOKEN"],
-        }, token, prompt, 900 if phase == "matching" else 180, JOB_STATE["logs"],
-            on_tool_completed=capture)
+        }, token, prompt, 900 if phase == "matching" else 180, JOB_STATE["logs"])
         out_file.write_text(reply, encoding="utf-8")
         return
 
@@ -182,8 +150,6 @@ def run_codex(prompt, out_file, phase, searches=None):
                     event_type = event.get("type") if isinstance(event, dict) else None
                     if event_type in {"item.started", "item.completed"}:
                         item = event.get("item", {})
-                        if event_type == "item.completed":
-                            capture(item)
                         kind = timing.observe(item, event_type == "item.completed")
                         if not kind:
                             continue
@@ -508,13 +474,12 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
 2. 직무에서 실제로 하는 일과 내리는 결정을 먼저 파악하라. 그 일을 수행하는 데 필요한 기초 지식, 분석·수행 방법, 직무 분야 지식, 결과 적용 중 관련 있는 내용을 서로 다른 학습 목표로 나눠라. 화면에 표시하는 역량 수는 유지하되, 학습 목표는 4~6개를 권장하며 필요에 따라 조정하라. 검색어 하나에 학습 목표 하나의 구체적인 강의 주제만 담아 `skill_queries` 한 배열로 `find_courses_with_evidence`를 정확히 한 번 호출하라. 앱에서 받은 전공명을 그대로 사용하며, 학과명이 없거나 불확실할 때만 `list_departments`를 호출하라.
 3. 각 학습 목표의 후보를 고르기 전에 `syllabuses`의 과목 제목을 모두 읽고 같은 주제를 가리키는 제목을 식별하라. 한·영 번역명, 띄어쓰기, 숫자·괄호, 'Introduction to', '개론', '입문'은 비교의 단서로 사용하라. 예를 들어 계량경제학(1), 계량경제학, Introduction to Econometrics는 코드나 학과가 달라도 함께 비교해야 한다. 개요와 주차별 내용이 같은 핵심 내용을 가르치면 하나만 대표로 고르고, 같은 목표에서 서로 대체할 수 있는 나머지 과목 코드는 대표의 alternative_codes에 넣어라. 제목이 비슷해도 심화 주제나 선후수강 근거가 구체적으로 다르면 별개로 선택할 수 있다. 대표는 학습 목표와의 관련성, 수강 조건, 학생 수준을 기준으로 고른다. 전체 목록에서 대체 과목은 추천 수에 넣지 말고 대표 코드만 learning_goals에 넣어라. 같은 대표가 여러 역량에 맞으면 related_skills에 기록하라. 근거가 있는 과목으로 핵심 학습 목표를 두루 충족시키고, 근거가 없는 목표는 course_codes를 빈 배열로 남겨라.
 4. 목표마다 최대 3개를 연결하라. 직접 가르치는 과목에 더해 필요한 기초, 다른 방법, 실습·응용 과목을 고려하라. 같은 과목이 여러 목표에서 근거를 제공하면 여러 목표에 연결할 수 있다. 과목 선택은 첫 강의계획서 응답에 들어 있는 후보만 대상으로 한다. 그 안에서 적합한 후보가 부족하면 확인된 개수로 마무리하라. 과목을 보충하기 위한 추가 도구 호출, 셸 명령, 로컬 파일 읽기는 하지 마라.
-검색 호출의 goal_names에 학습 목표 이름을 skill_queries와 같은 순서로 평행 배열로 넣어라. 최종 learning_goals에는 도구가 반환한 goal_id를 그대로 써라. 추천이 없는 목표도 포함하라.
 최종 응답으로 아래 형식의 JSON만 출력하라.
 
 {{
   "summary": "1Q~3Q 답변을 바탕으로 도출한 수강 전략 2~3문장",
   "job_sources": [{{"title": "실제 참고한 채용공고 제목", "url": "https://원문-링크"}}],
-  "learning_goals": [{{"goal_id": 1, "name": "학습 목표", "course_codes": ["해당 목표를 충족하는 최종 추천 과목 코드"]}}],
+  "learning_goals": [{{"name": "학습 목표", "course_codes": ["해당 목표를 충족하는 최종 추천 과목 코드"]}}],
   "hard_skills": [
     {{
       "name": "스킬명 (예: 국제통상법·계약)",
@@ -547,8 +512,7 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
 """.strip()
 
     try:
-        searches = []
-        run_codex(prompt, out_file, JOB_STATE['phase'], searches=searches)
+        run_codex(prompt, out_file, JOB_STATE['phase'])
 
         parsed = extract_json_from_file_or_text(out_file, JOB_STATE["logs"])
         if not isinstance(parsed, dict):
@@ -575,22 +539,13 @@ def _run_codex_phase2(mine_id: str, profile: dict[str, Any]) -> None:
         aliases = merge_recommended_courses(parsed)
         goals = parsed.get("learning_goals")
         learning_goals = [
-            {"goal_id": goal.get("goal_id"), "name": goal["name"].strip(), "course_codes": list(dict.fromkeys(
+            {"name": goal["name"].strip(), "course_codes": list(dict.fromkeys(
                 aliases[code] for code in goal["course_codes"] if isinstance(code, str) and code in aliases
             ))[:3]}
             for goal in (goals if isinstance(goals, list) else [])
             if isinstance(goal, dict) and isinstance(goal.get("name"), str) and goal["name"].strip()
             and isinstance(goal.get("course_codes"), list)
         ]
-        goals_by_id = {
-            goal["goal_id"]: goal["course_codes"] for goal in learning_goals
-            if type(goal["goal_id"]) is int
-        }
-        if searches:
-            learning_goals = [
-                {**search, "course_codes": goals_by_id.get(search["goal_id"], [])}
-                for search in searches
-            ]
         if not has_indexed_courses(parsed):
             raise RuntimeError("강의계획서에서 확인할 수 있는 과목을 찾지 못했습니다. 답변은 저장되었으며 과목 검색을 다시 시도할 수 있습니다.")
 
@@ -1295,24 +1250,14 @@ function renderMineDetail(mine) {
         <p class="mt-1.5 text-sm text-slate-200 leading-relaxed">${esc(mine.summary || '')}</p>
         ${mine.timing_summary ? `<p class="mt-2 text-xs text-slate-400">${esc(mine.timing_summary)}</p>` : ''}
         ${mine.learning_goals?.length ? `
-          <details class="mt-3 text-xs text-slate-300">
-            <summary class="cursor-pointer font-semibold">검색·추천 과정</summary>
-            <div class="mt-2 overflow-x-auto">
-              <table class="w-full text-left">
-                <thead class="text-slate-400"><tr>
-                  <th scope="col" class="p-2">실제 검색어</th>
-                  <th scope="col" class="p-2">학습 목표</th>
-                  <th scope="col" class="p-2">최종 추천 과목</th>
-                </tr></thead><tbody>
-              ${mine.learning_goals.map(goal => `
-              <tr class="border-t border-slate-800 align-top"><td class="p-2">${esc(goal.query || '기록 없음')}</td>
-                <td class="p-2">${esc(goal.name)}</td>
-                <td class="p-2">${goal.course_codes.map(code => courseByCode.get(code))
+          <div class="mt-3 text-xs text-slate-300">
+            <div class="font-semibold">학습 목표별 추천</div>
+            <ul class="mt-1 space-y-1">${mine.learning_goals.map(goal => `
+              <li>${esc(goal.name)} · ${goal.course_codes.map(code => courseByCode.get(code))
                 .filter(Boolean).map(course => `<button class="underline" data-code="${esc(course.base_code)}" onclick="openSyllabus(this.dataset.code)">${esc(course.course_name)}</button>`)
-                .join(' · ') || '추천 과목 없음'}</td></tr>`).join('')}
-                </tbody></table>
-            </div>
-          </details>` : ''}
+                .join(' · ') || '근거가 확인된 추천 과목 없음'}</li>
+            `).join('')}</ul>
+          </div>` : ''}
         ${mine.job_sources?.length ? `
           <details class="mt-2 text-xs text-slate-300">
             <summary>참고한 채용공고 ${mine.job_sources.length}개</summary>
