@@ -876,7 +876,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <div class="p-4 border-b border-neutral-800 flex items-center justify-between">
       <div>
         <div class="flex items-center gap-2"><img src="/assets/coursegem.svg" alt="" class="h-8 w-8"><span class="text-sm font-bold text-white tracking-tight">CourseGem</span></div>
-        <div class="text-[11px] text-neutral-400">Local Codex Agent</div>
+        <div class="text-[11px] text-neutral-400">Local Codex Agent · beta.3</div>
       </div>
       <button onclick="openProfileModal()" title="전공·학년 설정"
         class="rounded-lg border border-neutral-700 px-2 py-1 text-[11px] text-neutral-300 hover:border-neutral-500">
@@ -1622,29 +1622,41 @@ def _find_desktop_browser() -> str | None:
     return None
 
 
-def _wait_for_server(port: int, timeout: float = 15.0) -> None:
+def bind_app_socket(port):
     import socket
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.3):
-                return
-        except OSError:
-            time.sleep(0.15)
+    import errno
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    try:
+        sock.bind(("127.0.0.1", port))
+    except OSError as exc:
+        if exc.errno not in (errno.EADDRINUSE, errno.EACCES, 10048, 10013):
+            sock.close()
+            raise
+        sock.bind(("127.0.0.1", 0))
+    return sock
 
 
 if __name__ == "__main__":
     import uvicorn
 
-    port = int(os.getenv("HUFS_PORT", "8765"))
+    listener = bind_app_socket(int(os.getenv("HUFS_PORT", "8765")))
+    port = listener.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(
+        app, host="127.0.0.1", port=port, log_config=None, access_log=False
+    ))
     url = f"http://127.0.0.1:{port}"
     log_file = EXPORT_DIR / "app_error.log"
 
     def _open_app():
-        _wait_for_server(port)
+        while not server.started:
+            if server.should_exit:
+                return
+            time.sleep(0.1)
         browser = _find_desktop_browser()
         if browser and os.getenv("HUFS_BROWSER_MODE") != "tab":
-            profile_dir = EXPORT_DIR / ".app_profile"
+            profile_dir = EXPORT_DIR / ".app_profile_beta3"
             profile_dir.mkdir(parents=True, exist_ok=True)
             cmd = [
                 browser,
@@ -1669,7 +1681,7 @@ if __name__ == "__main__":
 
     threading.Thread(target=_open_app, daemon=True).start()
     try:
-        uvicorn.run(app, host="127.0.0.1", port=port, log_config=None, access_log=False)
+        server.run(sockets=[listener])
     except Exception as exc:
         log_file.write_text(f"{type(exc).__name__}: {exc}\n", encoding="utf-8")
         raise
