@@ -8,7 +8,7 @@
 <p align="center"><strong>다른 전공에 숨어 있는, 내 진로의 보석 같은 수업을 찾아요.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/Larryjisu/CourseGem/releases/download/v0.1.0-beta.2/CourseGem_Setup.exe"><img src="assets/download-windows.svg" width="280" alt="Windows 설치 파일 다운로드"></a>
+  <a href="https://github.com/Larryjisu/CourseGem/releases/download/v0.1.0-beta.3/CourseGem_Setup.exe"><img src="assets/download-windows.svg" width="280" alt="Windows 설치 파일 다운로드"></a>
 </p>
 
 <p align="center">
@@ -22,8 +22,8 @@ CourseGem은 희망 직무의 채용공고를 분석해 한국외대 서울캠�
 
 ## 시작하기
 
-1. Windows x64에서 [CourseGem_Setup.exe](https://github.com/Larryjisu/CourseGem/releases/download/v0.1.0-beta.2/CourseGem_Setup.exe)를 다운로드해 실행하세요. 베타 버전이며 파일 크기는 약 635MB입니다.
-2. 설치가 끝나면 앱이 자동으로 열립니다. 다음부터는 바탕화면의 **CourseGem**을 실행하세요.
+1. Windows x64에서 [CourseGem_Setup.exe](https://github.com/Larryjisu/CourseGem/releases/download/v0.1.0-beta.3/CourseGem_Setup.exe)를 다운로드해 실행하세요. 베타 버전이며 파일 크기는 약 635MB입니다.
+2. 설치가 끝나면 앱이 자동으로 열립니다. 왼쪽 상단에서 **beta.3**를 확인하세요. 다음부터는 바탕화면의 **CourseGem**을 실행하세요.
 3. **Continue with ChatGPT**로 로그인하고 **내 정보**에서 전공과 학년을 설정하세요.
 4. **Ask**에 희망 직무를 입력하세요. 예를 들어 “은행에서 자금세탁방지 업무를 하고 싶어요”라고 적으면 관련 과목과 추천 근거를 볼 수 있습니다.
 
