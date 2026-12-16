@@ -51,7 +51,7 @@ CourseGem은 희망 직무의 채용공고를 분석해 한국외대 서울캠�
 
 진로 추천을 요청하면 입력 내용과 관련 과목 정보가 OpenAI에 전달됩니다.
 
-앱 상단의 **Continue with ChatGPT**를 누른 뒤 시스템 브라우저에서 HUFS Curator 등록과 ChatGPT 플랜 사용을 승인합니다. 연결 후 추천을 한 번 실행하고 ChatGPT **설정 → 사용량 → 연결된 앱 한도**에서 HUFS Curator를 확인합니다. 연결 전에는 기존 Codex CLI 로그인을 사용합니다. 플랜 모델은 기본값이 계정에 없을 때 `HUFS_CHATGPT_PLAN_MODEL`로 지정할 수 있습니다.
+앱 상단의 **Continue with ChatGPT**를 누른 뒤 시스템 브라우저에서 HUFS Curator 등록과 ChatGPT 플랜 사용을 승인합니다. 연결 후 추천을 한 번 실행하고 ChatGPT **설정 → 사용량 → 연결된 앱 한도**에서 HUFS Curator를 확인합니다. 최신 소스에서 연결 전에 질문을 보내면 연결 안내창이 열립니다. 승인 후에는 입력한 질문을 다시 전송하세요. 기존 beta.1 설치판은 연결 전 Codex CLI 로그인을 사용합니다. 플랜 모델은 기본값이 계정에 없을 때 `HUFS_CHATGPT_PLAN_MODEL`로 지정할 수 있습니다.
 
 토큰은 현재 Windows 사용자 계정의 DPAPI로 보호하여 `exports/chatgpt.dpapi`에 저장합니다. ChatGPT의 연결된 앱 설정에서 동의를 철회할 수 있습니다. 자세한 내용은 [OpenAI의 등록 문서](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)를 참고하세요.
 
@@ -59,7 +59,7 @@ CourseGem은 희망 직무의 채용공고를 분석해 한국외대 서울캠�
 
 ## 개발자용 소스 실행
 
-1. Python 3.11 이상, Edge 또는 Chrome과 로그인된 Codex CLI를 준비합니다.
+1. Python 3.11 이상, Edge 또는 Chrome과 Codex CLI를 준비합니다.
 2. 본인이 사용할 권한이 있는 기존 로컬 과목 인덱스에서 `courses_clean.json`, `bm25_tokens.pkl`, `embeddings.npy`를 가져와 이 폴더의 `data/index/`에 둡니다. 신뢰할 수 있는 원본 인덱스만 사용하세요.
 3. `HUFS_Curator.cmd`를 실행합니다. 처음 실행할 때 Python 패키지를 설치합니다.
 
