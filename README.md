@@ -1,8 +1,35 @@
-# CourseGem
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
+    <img src="assets/banner-light.svg" width="520" alt="CourseGem">
+  </picture>
+</p>
 
-다른 전공에 숨어 있는, 내 진로의 보석 같은 수업을 찾아요.
+<p align="center"><strong>다른 전공에 숨어 있는, 내 진로의 보석 같은 수업을 찾아요.</strong></p>
 
-CourseGem은 한국외대 서울캠퍼스 강의계획서를 활용하는 Windows 로컬 앱입니다. 채용공고의 실제 업무에서 필요한 지식과 문제를 파악하고, 다른 학문 분야의 개념으로 연결해 타전공·교양 수업을 추천합니다. 학교의 공식 서비스와 독립적으로 개발합니다.
+<p align="center">
+  <a href="https://github.com/Larryjisu/CourseGem/releases/download/v0.1.0-beta.1/CourseGem_Setup.exe"><img src="assets/download-windows.svg" width="280" alt="Windows 설치 파일 다운로드"></a>
+</p>
+
+<p align="center">
+  <a href="#시작하기">시작하기</a> ·
+  <a href="#추천-방식">추천 방식</a> ·
+  <a href="https://github.com/Larryjisu/CourseGem/releases">릴리스</a> ·
+  <a href="https://github.com/Larryjisu/CourseGem/issues">문제 신고</a>
+</p>
+
+CourseGem은 희망 직무의 채용공고를 분석해 한국외대 서울캠퍼스에서 들을 수 있는 타전공·교양 수업을 추천합니다. 2026학년도 2학기 1,219개 과목을 대상으로 하며, 학교와 독립적으로 개발한 비공식 앱입니다.
+
+## 시작하기
+
+1. Windows x64에서 [CourseGem_Setup.exe](https://github.com/Larryjisu/CourseGem/releases/download/v0.1.0-beta.1/CourseGem_Setup.exe)를 다운로드해 실행하세요. 베타 버전이며 파일 크기는 약 635MB입니다.
+2. 설치가 끝나면 앱이 자동으로 열립니다. 다음부터는 바탕화면의 **CourseGem**을 실행하세요.
+3. **Continue with ChatGPT**로 로그인하고 **내 정보**에서 전공과 학년을 설정하세요.
+4. **Ask**에 희망 직무를 입력하세요. 예를 들어 “은행에서 자금세탁방지 업무를 하고 싶어요”라고 적으면 관련 과목과 추천 근거를 볼 수 있습니다.
+
+설치판에는 Python, Codex CLI, 검색 모델과 과목 데이터가 포함돼 있습니다. 공고 수집과 AI 추천에는 인터넷 연결이 필요합니다.
+
+> **Code → Download ZIP**은 개발자용 소스 코드입니다. 설치하려면 위의 **Windows 다운로드** 버튼을 사용하세요.
 
 ## 추천 방식
 
@@ -20,32 +47,31 @@ CourseGem은 한국외대 서울캠퍼스 강의계획서를 활용하는 Window
 - 개요·주차 내용이 모두 비어 있거나 미정인 과목은 정보 부족 outlier로 검색에서 제외합니다. 개요가 있으면 그 범위에서 검토합니다.
 - 과목명 유사성 판단에는 오류가 있을 수 있습니다. 수강신청 가능 여부는 개설학과·분반의 조건을 확인해야 합니다.
 
-## 실행
-
-1. Python 3.11 이상, Edge 또는 Chrome과 로그인된 Codex CLI를 준비합니다.
-2. 본인이 사용할 권한이 있는 기존 로컬 과목 인덱스에서 `courses_clean.json`, `bm25_tokens.pkl`, `embeddings.npy`를 가져와 이 폴더의 `data/index/`에 둡니다. 신뢰할 수 있는 원본 인덱스만 사용하세요.
-3. Windows ZIP을 받은 경우 `HUFS_Curator.exe`를 더블클릭합니다. 저장소 소스로 실행할 경우 `HUFS_Curator.cmd`를 사용할 수 있습니다. 최초 실행 시 Python 의존성을 설치합니다.
-4. 처음 실행하면 **내 정보 입력**에서 본전공과 학년을 선택합니다. 이중(부)전공은 선택 항목이며, 이후 사이드바의 **내 정보**에서 수정할 수 있습니다.
-5. Ask에서 진로를 입력하면 필수 후속 질문 없이 추천이 시작됩니다. 타전공·교양에서 새로운 지식과 관점을 제공하는 과목을 찾습니다.
-
-공고 수집과 과목 추천은 별도 요청으로 처리합니다. 화면에서 현재 단계를 확인하고, 완료 후 공고 수집을 포함한 전체 소요 시간을 볼 수 있습니다.
-
-과목 검색은 기본적으로 다국어 E5-small 임베딩과 BM25를 함께 사용합니다. 첫 검색에서 캐시가 없으면 Hugging Face에서 약 470 MB의 ONNX 모델을 내려받습니다. 모델을 로드할 수 없으면 BM25로 검색합니다. 키워드 검색만 사용하려면 실행 환경에서 `HUFS_SEARCH_MODE=bm25`를 설정하세요.
-
-앱은 루프백 주소에 바인딩됩니다. 사용 기록은 `exports/mines.json`에 보관됩니다. 진로 추천을 요청하면 입력과 필요한 과목 정보가 응답 생성을 위해 OpenAI에 전달됩니다.
-
-강의계획서, 생성된 인덱스, 사용자 기록은 저장소에 포함하지 않습니다. 앱 소스는 MIT 라이선스를 사용합니다. 번들된 프런트엔드 라이브러리의 라이선스는 `assets/`에 포함되어 있습니다.
-
-
 ## ChatGPT 플랜 연결
+
+진로 추천을 요청하면 입력 내용과 관련 과목 정보가 OpenAI에 전달됩니다.
 
 앱 상단의 **Continue with ChatGPT**를 누른 뒤 시스템 브라우저에서 HUFS Curator 등록과 ChatGPT 플랜 사용을 승인합니다. 연결 후 추천을 한 번 실행하고 ChatGPT **설정 → 사용량 → 연결된 앱 한도**에서 HUFS Curator를 확인합니다. 연결 전에는 기존 Codex CLI 로그인을 사용합니다. 플랜 모델은 기본값이 계정에 없을 때 `HUFS_CHATGPT_PLAN_MODEL`로 지정할 수 있습니다.
 
 토큰은 현재 Windows 사용자 계정의 DPAPI로 보호하여 `exports/chatgpt.dpapi`에 저장합니다. ChatGPT의 연결된 앱 설정에서 동의를 철회할 수 있습니다. 자세한 내용은 [OpenAI의 등록 문서](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)를 참고하세요.
 
 
-## EXE 실행 파일 빌드 및 업데이트
+
+## 개발자용 소스 실행
+
+1. Python 3.11 이상, Edge 또는 Chrome과 로그인된 Codex CLI를 준비합니다.
+2. 본인이 사용할 권한이 있는 기존 로컬 과목 인덱스에서 `courses_clean.json`, `bm25_tokens.pkl`, `embeddings.npy`를 가져와 이 폴더의 `data/index/`에 둡니다. 신뢰할 수 있는 원본 인덱스만 사용하세요.
+3. `HUFS_Curator.cmd`를 실행합니다. 처음 실행할 때 Python 패키지를 설치합니다.
+
+과목 검색은 기본적으로 다국어 E5-small 임베딩과 BM25를 함께 사용합니다. 첫 검색에서 캐시가 없으면 Hugging Face에서 약 470 MB의 ONNX 모델을 내려받습니다. 모델을 로드할 수 없으면 BM25로 검색합니다. 키워드 검색만 사용하려면 실행 환경에서 `HUFS_SEARCH_MODE=bm25`를 설정하세요.
+
+앱은 루프백 주소에 바인딩됩니다. 사용 기록은 `exports/mines.json`에 보관됩니다. 진로 추천을 요청하면 입력과 필요한 과목 정보가 응답 생성을 위해 OpenAI에 전달됩니다.
+
+강의계획서, 생성된 인덱스, 사용자 기록은 소스 ZIP에 포함하지 않습니다. 앱 소스는 MIT 라이선스를 사용합니다. 번들된 프런트엔드 라이브러리의 라이선스는 `assets/`에 포함되어 있습니다.
+
+
+## 개발용 런처 빌드
 
 Windows PowerShell에서 `powershell -ExecutionPolicy Bypass -File .\launcher\build.ps1`을 실행하면 폴더 루트에 `HUFS_Curator.exe`가 생성됩니다. EXE와 같은 폴더에 Python 앱, 초기 설치용 CMD 및 로컬 인덱스를 둡니다.
 
-앱은 실행할 때 압축 파일에 들어 있는 소스를 사용합니다. GitHub의 변경 사항을 자동으로 내려받지 않습니다. 업데이트한 패키지를 같은 폴더에 풀면 기존 `exports/`의 기록과 ChatGPT 연결을 이어 사용할 수 있습니다. 새 패키지는 첫 실행에서 ONNX 검색에 필요한 의존성을 자동으로 설치합니다.
+이 명령은 소스 실행용 런처를 만듭니다. 전체 설치판은 [Releases](https://github.com/Larryjisu/CourseGem/releases)에서 받으세요.
