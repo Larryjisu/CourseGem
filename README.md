@@ -8,7 +8,7 @@
 <p align="center"><strong>다른 전공에 숨어 있는, 내 진로의 보석 같은 수업을 찾아요.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/Larryjisu/CourseGem/releases/download/v0.1.0-beta.1/CourseGem_Setup.exe"><img src="assets/download-windows.svg" width="280" alt="Windows 설치 파일 다운로드"></a>
+  <a href="https://github.com/Larryjisu/CourseGem/releases/download/v0.1.0-beta.2/CourseGem_Setup.exe"><img src="assets/download-windows.svg" width="280" alt="Windows 설치 파일 다운로드"></a>
 </p>
 
 <p align="center">
@@ -22,7 +22,7 @@ CourseGem은 희망 직무의 채용공고를 분석해 한국외대 서울캠�
 
 ## 시작하기
 
-1. Windows x64에서 [CourseGem_Setup.exe](https://github.com/Larryjisu/CourseGem/releases/download/v0.1.0-beta.1/CourseGem_Setup.exe)를 다운로드해 실행하세요. 베타 버전이며 파일 크기는 약 635MB입니다.
+1. Windows x64에서 [CourseGem_Setup.exe](https://github.com/Larryjisu/CourseGem/releases/download/v0.1.0-beta.2/CourseGem_Setup.exe)를 다운로드해 실행하세요. 베타 버전이며 파일 크기는 약 635MB입니다.
 2. 설치가 끝나면 앱이 자동으로 열립니다. 다음부터는 바탕화면의 **CourseGem**을 실행하세요.
 3. **Continue with ChatGPT**로 로그인하고 **내 정보**에서 전공과 학년을 설정하세요.
 4. **Ask**에 희망 직무를 입력하세요. 예를 들어 “은행에서 자금세탁방지 업무를 하고 싶어요”라고 적으면 관련 과목과 추천 근거를 볼 수 있습니다.
@@ -51,7 +51,7 @@ CourseGem은 희망 직무의 채용공고를 분석해 한국외대 서울캠�
 
 진로 추천을 요청하면 입력 내용과 관련 과목 정보가 OpenAI에 전달됩니다.
 
-앱 상단의 **Continue with ChatGPT**를 누른 뒤 시스템 브라우저에서 HUFS Curator 등록과 ChatGPT 플랜 사용을 승인합니다. 연결 후 추천을 한 번 실행하고 ChatGPT **설정 → 사용량 → 연결된 앱 한도**에서 HUFS Curator를 확인합니다. 최신 소스에서 연결 전에 질문을 보내면 연결 안내창이 열립니다. 승인 후에는 입력한 질문을 다시 전송하세요. 기존 beta.1 설치판은 연결 전 Codex CLI 로그인을 사용합니다. 플랜 모델은 기본값이 계정에 없을 때 `HUFS_CHATGPT_PLAN_MODEL`로 지정할 수 있습니다.
+앱 상단의 **Continue with ChatGPT**를 누른 뒤 시스템 브라우저에서 HUFS Curator 등록과 ChatGPT 플랜 사용을 승인합니다. 연결 후 추천을 한 번 실행하고 ChatGPT **설정 → 사용량 → 연결된 앱 한도**에서 HUFS Curator를 확인합니다. ChatGPT 연결 전에 질문을 보내면 연결 안내창이 열립니다. 승인 후에는 입력한 질문을 다시 전송하세요. 플랜 모델은 기본값이 계정에 없을 때 `HUFS_CHATGPT_PLAN_MODEL`로 지정할 수 있습니다.
 
 토큰은 현재 Windows 사용자 계정의 DPAPI로 보호하여 `exports/chatgpt.dpapi`에 저장합니다. ChatGPT의 연결된 앱 설정에서 동의를 철회할 수 있습니다. 자세한 내용은 [OpenAI의 등록 문서](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)를 참고하세요.
 
@@ -74,7 +74,7 @@ CourseGem은 희망 직무의 채용공고를 분석해 한국외대 서울캠�
 
 [설치판 빌드 가이드](installer/README.md) · [빌드 스크립트](installer/build.py) · [설치 프로그램 소스](installer/Setup.cs)
 
-공개 베타 설치 파일을 다운로드 폴더에 둔 뒤 저장소 루트에서 실행합니다. 현재 소스와 베타의 의존성을 묶어 `dist/CourseGem_Setup.exe`를 만들고 오프라인 검색 모델을 검사합니다.
+빌드용 [beta.1 설치 파일](https://github.com/Larryjisu/CourseGem/releases/tag/v0.1.0-beta.1)을 다운로드 폴더에 둔 뒤 저장소 루트에서 실행합니다. 현재 소스와 베타의 의존성을 묶어 `dist/CourseGem_Setup.exe`를 만들고 오프라인 검색 모델을 검사합니다.
 
 ```powershell
 py -3.13 installer/build.py --base "$HOME\Downloads\CourseGem_Setup.exe" --test
