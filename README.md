@@ -70,6 +70,16 @@ CourseGem은 희망 직무의 채용공고를 분석해 한국외대 서울캠�
 강의계획서, 생성된 인덱스, 사용자 기록은 소스 ZIP에 포함하지 않습니다. 앱 소스는 MIT 라이선스를 사용합니다. 번들된 프런트엔드 라이브러리의 라이선스는 `assets/`에 포함되어 있습니다.
 
 
+## Windows 설치판 빌드
+
+[설치판 빌드 가이드](installer/README.md) · [빌드 스크립트](installer/build.py) · [설치 프로그램 소스](installer/Setup.cs)
+
+공개 베타 설치 파일을 다운로드 폴더에 둔 뒤 저장소 루트에서 실행합니다. 현재 소스와 베타의 의존성을 묶어 `dist/CourseGem_Setup.exe`를 만들고 오프라인 검색 모델을 검사합니다.
+
+```powershell
+py -3.13 installer/build.py --base "$HOME\Downloads\CourseGem_Setup.exe" --test
+```
+
 ## 개발용 런처 빌드
 
 Windows PowerShell에서 `powershell -ExecutionPolicy Bypass -File .\launcher\build.ps1`을 실행하면 폴더 루트에 `HUFS_Curator.exe`가 생성됩니다. EXE와 같은 폴더에 Python 앱, 초기 설치용 CMD 및 로컬 인덱스를 둡니다.
