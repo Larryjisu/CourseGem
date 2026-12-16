@@ -90,7 +90,6 @@ def run_codex(prompt, out_file, phase):
         f"{prefix}.env.HUFS_SEARCH_MODE": os.getenv("HUFS_SEARCH_MODE", "hybrid"),
         f"{prefix}.env.HUFS_OTHER_MAJORS_ONLY": "1",
     }
-    use_tools = phase in {"matching", "collecting_jobs", "courses"}
     settings = {
         **mcp_settings,
         f"{prefix}.enabled": phase in {"matching", "courses"},
@@ -107,84 +106,7 @@ def run_codex(prompt, out_file, phase):
         out_file.write_text(reply, encoding="utf-8")
         return
 
-    command = [
-        executable, "exec", "--skip-git-repo-check", "--sandbox", "read-only",
-        "--model", os.getenv("HUFS_CODEX_MODEL", "gpt-5.6-luna"),
-        *(argument for key, value in settings.items() for argument in ("-c", f"{key}={json.dumps(value)}")),
-        *(["--json"] if use_tools else []),
-        "--output-last-message", str(out_file), "-",
-    ]
-    env = os.environ.copy()
-    env.setdefault("PYTHONUTF8", "1")
-    env.setdefault("PYTHONIOENCODING", "utf-8")
-    timeout_sec = 900 if phase == "matching" else 180
-
-    timing = RecommendationTiming() if use_tools else None
-    proc = subprocess.Popen(
-        command,
-        cwd=BASE_DIR,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        bufsize=1,
-        env=env,
-    )
-    assert proc.stdin is not None and proc.stdout is not None
-    try:
-        proc.stdin.write(prompt)
-        proc.stdin.close()
-    except OSError:
-        pass
-
-    output_lines: list[str] = []
-
-    def _stream_reader():
-        for raw_line in proc.stdout:
-            clean = raw_line.rstrip()
-            if clean:
-                if timing:
-                    try:
-                        event = json.loads(clean)
-                    except ValueError:
-                        event = {}
-                    event_type = event.get("type") if isinstance(event, dict) else None
-                    if event_type in {"item.started", "item.completed"}:
-                        item = event.get("item", {})
-                        kind = timing.observe(item, event_type == "item.completed")
-                        if not kind:
-                            continue
-                        status = "실패" if item.get("error") or item.get("status") == "failed" else "완료"
-                        clean = f"{kind} {status}"
-                    elif event_type in {"error", "turn.failed"}:
-                        clean = str(event.get("message") or (event.get("error") or {}).get("message") or "Codex 요청 실패")
-                    elif event_type:
-                        continue
-                output_lines.append(clean)
-                JOB_STATE["logs"].append(clean)
-                if len(JOB_STATE["logs"]) > 160:
-                    JOB_STATE["logs"] = JOB_STATE["logs"][-160:]
-
-    reader = threading.Thread(target=_stream_reader, daemon=True)
-    reader.start()
-
-    try:
-        rc = proc.wait(timeout=timeout_sec)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        reader.join(timeout=2)
-        if timing:
-            JOB_STATE["logs"].append(timing.summary())
-        raise RuntimeError(f"Codex 응답 시간이 {timeout_sec}초를 초과해 중단되었습니다.")
-
-    reader.join(timeout=2)
-    if timing:
-        JOB_STATE["logs"].append(timing.summary())
-    if rc:
-        last = next((line.strip() for line in reversed(output_lines) if line.strip()), "")
-        raise RuntimeError(f"Codex 실행 실패 ({rc}). {last[:300]}")
+    raise RuntimeError("ChatGPT 연결이 끊겼습니다. 다시 연결해 주세요.")
 
 
 JOB_STATE: dict[str, Any] = {
@@ -697,6 +619,15 @@ def update_profile(req: ProfileUpdate):
     return {"status": "ok", "profile": store["profile"]}
 
 
+def require_chatgpt():
+    try:
+        token = CHATGPT.access_token()
+    except Exception as exc:
+        raise HTTPException(401, "ChatGPT 연결을 갱신하지 못했어요. 다시 연결해 주세요.") from exc
+    if not token:
+        raise HTTPException(401, "추천을 시작하려면 ChatGPT를 연결해 주세요.")
+
+
 @app.post("/api/mines")
 @serialized
 def create_mine(req: NewMineRequest):
@@ -709,6 +640,7 @@ def create_mine(req: NewMineRequest):
     store = load_store()
     if not store["profile_configured"]:
         raise HTTPException(409, "먼저 내 정보를 입력해 주세요.")
+    require_chatgpt()
     next_num = len(store["mines"]) + 1
     mine_id = f"mine_{uuid.uuid4().hex[:6]}"
     new_mine = {
@@ -741,6 +673,7 @@ def retry_mine(mine_id: str):
         raise HTTPException(status_code=404, detail="Mine을 찾을 수 없습니다.")
     if mine["phase"] not in {"failed", "ready"}:
         raise HTTPException(409, "추천을 이어서 시작할 수 없는 Mine입니다.")
+    require_chatgpt()
     mine["phase"] = "matching"
     save_store(store)
     JOB_STATE.update(running=True, mine_id=mine_id, phase="matching", logs=[], error=None, started_at=time.time())
@@ -932,6 +865,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     button:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px solid #ddd; outline-offset: 3px; }
     #mineView { max-width: 1040px; margin-inline: auto; width: 100%; }
     #sendBtn, #profileSave { background: #e8e8e8; color: #171717; }
+    #loginDialog::backdrop { background: rgba(0,0,0,.7); }
     #planInput { background: #202020; border-color: #454545; }
   </style>
 </head>
@@ -982,7 +916,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <span id="viewSub" class="text-xs text-neutral-400 hidden sm:inline"></span>
       </div>
       <div class="flex items-center gap-2">
-        <button id="chatgptConnect" type="button" onclick="connectChatGPT()" class="rounded-lg border border-neutral-700 px-3 py-1 text-xs text-neutral-100">Continue with ChatGPT</button>
+        <button id="chatgptConnect" type="button" onclick="showLogin()" class="rounded-lg border border-neutral-700 px-3 py-1 text-xs text-neutral-100">Continue with ChatGPT</button>
         <div id="headerActions" class="flex items-center gap-2"></div>
       </div>
     </header>
@@ -1022,12 +956,13 @@ HTML_PAGE = r"""<!DOCTYPE html>
           <span class="font-bold text-neutral-400 animate-pulse" id="liveLogTitle">Codex 에이전트 실행 중...</span>
           <button onclick="document.getElementById('liveLogPre').classList.toggle('hidden')" class="text-[11px] text-neutral-400 underline">로그 펼치기/접기</button>
         </div>
-        <pre id="liveLogPre" class="mt-2 text-[11px] text-neutral-400 font-mono max-h-32 overflow-y-auto whitespace-pre-wrap"></pre>
+        <pre id="liveLogPre" class="hidden mt-2 text-[11px] text-neutral-400 font-mono max-h-32 overflow-y-auto whitespace-pre-wrap"></pre>
       </div>
     </main>
 
     <!-- 하단 고정 입력창 ("너의 계획을 알려줘") -->
     <footer class="shrink-0 border-t border-neutral-800 bg-neutral-950/95 p-3">
+      <div class="max-w-3xl mx-auto"><button hidden id="loginHint" class="mb-2 text-xs text-neutral-300 underline" onclick="showLogin()">추천을 시작하려면 ChatGPT를 연결해 주세요</button></div>
       <div class="max-w-3xl mx-auto flex gap-2">
         <input id="planInput" type="text"
           placeholder="너의 계획을 알려줘"
@@ -1042,6 +977,14 @@ HTML_PAGE = r"""<!DOCTYPE html>
   </div>
 
   <!-- 전공·학년 설정 모달 -->
+  <dialog id="loginDialog" aria-labelledby="loginTitle" aria-describedby="loginHelp" style="margin:auto;width:min(420px,92vw);background:#191919;color:#fafafa;border:1px solid #404040;border-radius:18px;padding:26px">
+    <img src="/assets/coursegem.svg" width="42" height="42" alt="">
+    <h2 id="loginTitle" class="mt-4 text-xl font-bold">ChatGPT를 연결해 주세요</h2>
+    <p id="loginHelp" class="mt-3 text-sm text-neutral-300">CourseGem은 ChatGPT로 채용공고를 분석하고 진로에 맞는 수업을 추천해요. 연결 후 입력한 내용을 확인하고 다시 전송해 주세요.</p>
+    <p id="loginNote" role="status" class="mt-3 text-sm text-neutral-300"></p>
+    <button id="loginAction" onclick="connectChatGPT()" class="mt-3 w-full rounded-xl bg-white py-3 font-semibold text-black disabled:opacity-50">Continue with ChatGPT</button>
+    <button onclick="login.close()" class="mt-2 w-full py-2 text-sm text-neutral-300">나중에 하기</button>
+  </dialog>
   <div id="profileModal" role="dialog" aria-modal="true" aria-labelledby="profileTitle" class="hidden fixed inset-0 z-40 bg-black/70 flex items-center justify-center p-4">
     <div class="bg-neutral-900 border border-neutral-700 rounded-2xl max-w-md w-full p-5 space-y-4">
       <div class="flex justify-between items-center">
@@ -1106,38 +1049,61 @@ let CURRENT_VIEW = 'graph'; // 'graph' or mine_id
 let MINE_DISPLAY_MODE = 'roadmap';
 let POLL_TIMER = null;
 
+const login = document.getElementById('loginDialog');
+const loginNote = document.getElementById('loginNote');
+const loginAction = document.getElementById('loginAction');
+const loginHint = document.getElementById('loginHint');
+const accountButton = document.getElementById('chatgptConnect');
+let watching = false, submitting = false;
+
+function showLogin(message = '') {
+  if (!watching) loginNote.textContent = message;
+  if (!login.open) login.showModal();
+}
+
 async function refreshChatGPT() {
-  try {
-    const response = await fetch('/api/chatgpt');
-    if (!response.ok) return;
-    const status = await response.json();
-    const button = document.getElementById('chatgptConnect');
-    button.textContent = status.connected ? 'ChatGPT 연결됨' : 'Continue with ChatGPT';
-    button.title = status.error || '';
-  } catch {}
+  const response = await fetch('/api/chatgpt', {cache: 'no-store'});
+  if (!response.ok) throw new Error('연결 상태를 확인하지 못했어요. 다시 시도해 주세요.');
+  const status = await response.json();
+  accountButton.textContent = status.connected ? 'ChatGPT 연결됨' : 'Continue with ChatGPT';
+  loginHint.hidden = !!status.connected;
+  return status;
 }
 
 async function connectChatGPT() {
+  if (watching) return;
+  watching = true;
+  loginAction.disabled = true;
+  loginAction.textContent = '브라우저에서 승인 중';
+  loginNote.textContent = '브라우저에서 ChatGPT 연결을 승인해 주세요.';
   try {
-    const response = await fetch('/api/chatgpt/connect', { method: 'POST' });
-    if (!response.ok) throw new Error((await response.json()).detail);
-    const button = document.getElementById('chatgptConnect');
-    button.textContent = '브라우저에서 승인 중';
-    const watch = setInterval(async () => {
-      await refreshChatGPT();
-      const status = await fetch('/api/chatgpt').then(response => response.json()).catch(() => ({}));
-      if (status.connected || status.error) {
-        clearInterval(watch);
-        if (status.error) alert(status.error);
+    const res = await fetch('/api/chatgpt/connect', {method:'POST'});
+    if (!res.ok) throw new Error((await res.json()).detail);
+    const deadline = Date.now() + 600000;
+    while (Date.now() < deadline) {
+      if (!login.open) return;
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      const status = await refreshChatGPT();
+      if (status.error) throw new Error(status.error);
+      if (status.pending) continue;
+      if (status.connected) {
+        login.close();
+        loginNote.textContent = '';
+        document.getElementById('planInput').focus();
+        return;
       }
-    }, 3000);
-    setTimeout(() => clearInterval(watch), 600000);
+    }
+    throw new Error('승인 시간이 지났어요. 다시 연결해 주세요.');
   } catch (error) {
-    alert(error.message || 'ChatGPT 연결을 시작하지 못했습니다.');
+    loginNote.textContent = error.message || '연결을 다시 시도해 주세요.';
+  } finally {
+    watching = false;
+    loginAction.disabled = false;
+    loginAction.textContent = 'Continue with ChatGPT';
   }
 }
+refreshChatGPT().catch(() => { loginHint.hidden = false; });
 
-refreshChatGPT();
 
 async function fetchState() {
   const res = await fetch('/api/state');
@@ -1518,27 +1484,38 @@ function renderJobBar() {
   }
 }
 
-async function handleSend() {
+async function submitMine(id = null) {
   const input = document.getElementById('planInput');
-  const text = input.value.trim();
+  const draft = input.value;
   if (!STATE.profile_configured) { openProfileModal(); return; }
-  if (!text || STATE.job.running) return;
-  input.value = '';
-
-  const res = await fetch('/api/mines', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: text })
-  });
-  if (!res.ok) return alert((await res.json()).detail);
-  const data = await res.json();
-  CURRENT_VIEW = data.mine.id;
-  await fetchState();
+  if (submitting || STATE.job.running || (!id && !draft.trim())) return;
+  submitting = true;
+  try {
+    const status = await refreshChatGPT();
+    if (!status.connected || watching || status.pending) return showLogin(status.error || '');
+    const res = id
+      ? await fetch('/api/mines/' + encodeURIComponent(id) + '/retry', {method:'POST'})
+      : await fetch('/api/mines', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({prompt:draft.trim()})
+        });
+    const data = await res.json();
+    if (res.status === 401) return showLogin(data.detail);
+    if (!res.ok) return alert(data.detail);
+    if (!id) {
+      if (input.value === draft) input.value = '';
+      CURRENT_VIEW = data.mine.id;
+    }
+    document.getElementById('liveLogPre').classList.add('hidden');
+    await fetchState();
+  } catch (error) {
+    alert('요청 상태를 확인하지 못했어요. 연결을 확인해 주세요.');
+  } finally {
+    submitting = false;
+  }
 }
-
-async function retryMine(id) {
-  const res = await fetch(`/api/mines/${id}/retry`, { method: 'POST' });
-  if (!res.ok) return alert((await res.json()).detail);
-  await fetchState();
-}
+function handleSend() { return submitMine(); }
+function retryMine(id) { return submitMine(id); }
 
 async function deleteMine(id) {
   await fetch(`/api/mines/${id}`, { method: 'DELETE' });
