@@ -6,3 +6,5 @@ __pycache__/
 .env
 .env.*
 /HUFS_Curator.exe
+/dist/
+/CourseGem_Setup*.exe
