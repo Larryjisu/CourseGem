@@ -88,7 +88,8 @@ class ChatGPTConnection:
     def status(self):
         with self.lock:
             try:
-                return {"connected": bool(self._load()), "error": self.error}
+                return {"connected": bool(self._load()), "error": self.error,
+                        "pending": bool(self.pending and time.monotonic() <= self.pending[4])}
             except Exception:
                 return {"connected": False, "error": "Windows에서 저장된 연결을 열지 못했습니다."}
 
